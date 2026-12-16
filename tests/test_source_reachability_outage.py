@@ -15,7 +15,10 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -392,6 +395,158 @@ class DefaultToolAxesTest(unittest.TestCase):
         ]:
             with self.subTest(label):
                 self.assertEqual("FAIL", self.klm(resp)["status"])
+
+
+class LocalMirrorAxisTest(unittest.TestCase):
+    """`check_mirror` 본문을 실제 함수로 실행한다 (B02).
+
+    임시 데이터 루트와 실제 git 저장소/원격으로 NOT_INSTALLED·FAIL·OK·WARN을
+    모두 도달한다. WARN 문구는 source-access.md의 ff-only·승인 절차를 가리켜야
+    하고 reset --hard를 먼저 권하지 않는다 (B03).
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.saved_root = os.environ.get("BEOPSUNY_DATA_ROOT")
+        os.environ["BEOPSUNY_DATA_ROOT"] = str(self.root)
+        self.addCleanup(self._restore_root)
+        self.data = self.root / "data"
+        self.data.mkdir()
+
+    def _restore_root(self) -> None:
+        if self.saved_root is None:
+            os.environ.pop("BEOPSUNY_DATA_ROOT", None)
+        else:
+            os.environ["BEOPSUNY_DATA_ROOT"] = self.saved_root
+
+    def run_git(self, *args: str) -> str:
+        result = subprocess.run(
+            ["git", *args], capture_output=True, text=True, check=True
+        )
+        return result.stdout.strip()
+
+    def init_repo(self, path: Path) -> None:
+        path.mkdir(parents=True)
+        self.run_git("init", str(path))
+        self.run_git("-C", str(path), "config", "user.name", "test")
+        self.run_git("-C", str(path), "config", "user.email", "test@example.com")
+
+    def commit(self, path: Path, content: str, message: str) -> None:
+        (path / "data.txt").write_text(content, encoding="utf-8")
+        self.run_git("-C", str(path), "add", "data.txt")
+        self.run_git("-C", str(path), "commit", "-m", message)
+
+    def remote_and_clone(self, family: str) -> tuple[Path, Path]:
+        remote = self.root / f"{family}.git"
+        self.run_git("init", "--bare", str(remote))
+        self.run_git("-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/main")
+        seed = self.root / f"{family}-seed"
+        self.init_repo(seed)
+        self.commit(seed, "first\n", "first")
+        self.run_git(
+            "-C", str(seed), "push", str(remote), "HEAD:refs/heads/main"
+        )
+        local = self.data / family
+        self.run_git("clone", str(remote), str(local))
+        return seed, local
+
+    def test_not_installed_when_mirror_directory_is_missing(self) -> None:
+        result = health.check_mirror("legalize-kr")
+        self.assertEqual("NOT_INSTALLED", result["status"])
+        self.assertIn("degradation", result["detail"])
+
+    def test_rev_parse_failure_is_fail(self) -> None:
+        (self.data / "legalize-kr").mkdir()
+        result = health.check_mirror("legalize-kr")
+        self.assertEqual("FAIL", result["status"])
+        self.assertIn("git rev-parse 실패", result["detail"])
+
+    def test_ls_remote_failure_is_fail(self) -> None:
+        local = self.data / "precedent-kr"
+        self.init_repo(local)
+        self.commit(local, "local\n", "local")
+        self.run_git(
+            "-C", str(local), "remote", "add", "origin",
+            str(self.root / "missing-remote.git"),
+        )
+        result = health.check_mirror("precedent-kr")
+        self.assertEqual("FAIL", result["status"])
+        self.assertIn("ls-remote 실패", result["detail"])
+
+    def test_matching_head_is_ok_and_mismatch_warns_with_canonical_procedure(self) -> None:
+        seed, local = self.remote_and_clone("admrule-kr")
+        ok = health.check_mirror("admrule-kr")
+        self.assertEqual("OK", ok["status"])
+        self.assertIn("upstream 일치", ok["detail"])
+
+        self.commit(seed, "second\n", "second")
+        self.run_git(
+            "-C", str(seed), "push", str(self.root / "admrule-kr.git"),
+            "HEAD:refs/heads/main",
+        )
+        warn = health.check_mirror("admrule-kr")
+        self.assertEqual("WARN", warn["status"])
+        self.assertIn("source-access.md", warn["detail"])
+        self.assertIn("pull --ff-only", warn["detail"])
+        self.assertIn("승인", warn["detail"])
+        self.assertNotIn("reset --hard", warn["detail"])
+
+
+class LinkAxisTest(unittest.TestCase):
+    """`check_link`의 DNS 전용·HTTP 분기를 실제 함수로 실행한다 (B02)."""
+
+    def test_http_status_branches(self) -> None:
+        original = health.http_get
+        try:
+            cases = [
+                ("200", (200, b"ok", ""), "OK", "HTTP 200"),
+                (
+                    "connection error",
+                    (None, b"", "connection error: refused"),
+                    "FAIL",
+                    "connection error",
+                ),
+                ("http 410", (410, b"", "HTTP 410"), "FAIL", "HTTP 410"),
+                ("http 503", (503, b"", "HTTP 503"), "FAIL", "HTTP 503"),
+            ]
+            for label, response, expected, detail in cases:
+                with self.subTest(label):
+                    health.http_get = (
+                        lambda url, timeout=15, max_bytes=4096, value=response: value
+                    )
+                    result = health.check_link(
+                        "law.go.kr 법령", "https://www.law.go.kr/LSW/lsSc.do"
+                    )
+                    self.assertEqual(expected, result["status"])
+                    self.assertIn(detail, result["detail"])
+        finally:
+            health.http_get = original
+
+    def test_dns_only_branches(self) -> None:
+        original_getaddrinfo = health.socket.getaddrinfo
+        try:
+            health.socket.getaddrinfo = lambda *args, **kwargs: [
+                (2, 1, 6, "", ("127.0.0.1", 443))
+            ]
+            ok = health.check_link(
+                "law.go.kr 법령", "https://www.law.go.kr/LSW/lsSc.do", dns_only=True
+            )
+            self.assertEqual("OK", ok["status"])
+            self.assertIn("DNS resolved", ok["detail"])
+
+            def fail_dns(*args, **kwargs):
+                raise health.socket.gaierror("name not known")
+
+            health.socket.getaddrinfo = fail_dns
+            failed = health.check_link(
+                "law.go.kr 법령", "https://www.law.go.kr/LSW/lsSc.do", dns_only=True
+            )
+            self.assertEqual("FAIL", failed["status"])
+            self.assertIn("DNS 미해석", failed["detail"])
+        finally:
+            health.socket.getaddrinfo = original_getaddrinfo
 
 
 if __name__ == "__main__":

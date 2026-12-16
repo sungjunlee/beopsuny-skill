@@ -632,7 +632,9 @@ def has_external_use_review_gate(output: str) -> bool:
 
 # 완료 언급은 두 번째 초안이 아니다. 마지막 일치만 보면(`rfind`) 앞 초안이
 # 빠지고, 언급 자체를 구간으로 열면 `---` 뒤 메타데이터까지 보낸 문안이 된다.
-DRAFT_COMPLETION_MENTION = re.compile(r"(?:은|는|이|가|을|를|도)?\s*검토\s*완료")
+DRAFT_COMPLETION_MENTION = re.compile(
+    r"(?:은|는|이|가|을|를|도)?[ \t]*검토[ \t]*완료"
+)
 
 
 def external_draft_region(output: str) -> str:

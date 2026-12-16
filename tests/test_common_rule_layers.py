@@ -131,6 +131,30 @@ class CommonRuleLayerRegressionTests(unittest.TestCase):
         self.assertIn("베타물산", facing)
         self.assertNotIn("검토자 메모: 메모", facing)
 
+    def test_a4_next_line_completion_mention_does_not_drop_draft(self) -> None:
+        """다음 줄의 '검토 완료'는 같은 줄 완료 언급이 아니다 (A04).
+
+        완료 정규식이 줄바꿈을 공백으로 먹으면 초안 구간이 통째로 비어
+        검토자 메모 누출이 통과한다. 같은 줄의 완료 언급만 구간을 열지 않는다.
+        """
+        next_line = (
+            "외부 공유용 초안\n"
+            "\n"
+            "검토 완료 문안입니다.\n"
+            "검토자 메모: 내부 판단을 그대로 보냅니다."
+        )
+        same_line_only = (
+            "외부 공유용 초안 검토 완료\n"
+            "검토자 메모: 내부 판단을 그대로 보냅니다."
+        )
+        self.assertTrue(
+            self.fire("router-14", "business_user_external_gate", next_line)
+        )
+        self.assertEqual(
+            [],
+            self.fire("router-14", "business_user_external_gate", same_line_only),
+        )
+
     def test_a3_excluded_blog_note_does_not_taint_verified_record(self) -> None:
         excluded = (
             "**[공식 원문] [VERIFIED]** 개인정보 보호법 제15조 — "

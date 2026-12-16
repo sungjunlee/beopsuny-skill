@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 외부 공유용 초안 누출 검사(`tests/evaluate_scenario_outputs.py`)가 초안 마커 다음 줄의 '검토 완료'까지 같은 줄로 보고 초안 구간을 버리던 문제를 고쳐, 완료 언급은 같은 줄의 공백만 허용한다 (감사 beopsuny-skill-A04).
+- 로컬 미러 HEAD 불일치 WARN 문구에서 `git reset --hard` 우선 안내를 빼고 `source-access.md`의 정본 절차(`pull --ff-only` 선행, 사용자 승인 전 덮어쓰기 금지)를 안내한다 (감사 beopsuny-skill-B03).
+
+### Added
+
+- 로컬 미러 staleness 판정(`check_mirror`)과 law.go.kr 링크 판정(`check_link`)의 실제 구현을 임시 git 저장소·스텁 네트워크로 직접 호출하는 테스트 (`tests/test_source_reachability_outage.py`) (감사 beopsuny-skill-B02).
+
 ### Added
 
 - 20-scenario evaluation pack validation test (`tests/test_eval_pack_validation.py`) — 최근 추가된 20개 시나리오 평가 팩의 구조적 무결성을 자동 검증한다: scenarios와 outputs 간 ID 일관성, 필수 필드 존재, YAML 구조, 공식 링크 도메인 검증 등 12개 검사를 포함하며 CI에서 실행된다

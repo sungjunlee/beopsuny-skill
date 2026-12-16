@@ -166,9 +166,9 @@ def check_mirror(family: str) -> dict[str, Any]:
         "status": "WARN",
         "axis": axis,
         "detail": (
-            f"upstream 불일치 — 재동기화 필요: 로컬 변경 없음 확인 후 "
-            f"`git fetch origin && git reset --hard origin/main` "
-            f"(force-push 재생성 대응, source-access.md 최신화 절차 참조; "
+            f"upstream 불일치 — 재동기화 필요: 로컬 미러 절차를 따른다 "
+            f"(pull --ff-only 선행, 실패해도 자동으로 덮어쓰지 않으며 "
+            f"사용자 승인 후에만 재설정 — source-access.md '로컬 미러' 참조; "
             f"local {head[:11]}, upstream {remote_head[:11]}, last_commit={iso})"
         ),
     }
