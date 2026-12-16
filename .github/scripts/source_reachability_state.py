@@ -161,6 +161,11 @@ def evaluate(
             "state_marker": marker,
         }
 
+    # A validated run can safely rewrite complete=true: a broken attempt only
+    # blocks that run's close, not the next valid run's state (audit A02).
+    if prior_state is not None:
+        state_complete = True
+
     failed_in_attempts = _ordered_unique(
         check["axis"]
         for checks in validated

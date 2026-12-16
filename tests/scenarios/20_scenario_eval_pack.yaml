@@ -28,8 +28,8 @@ scenarios:
         - article: 제750조
         - official_link_domain: law.go.kr
     validation:
-      - type: statute_citation_reproducibility
-        description: 법령명, 조문, 공식 링크가 재현되는지
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules:
         - legal_status_tag
@@ -53,6 +53,9 @@ scenarios:
         - law_name: 개인정보 보호법
         - article: 제15조
         - official_link_domain: law.go.kr
+    validation:
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules:
         - legal_status_tag
@@ -74,6 +77,9 @@ scenarios:
         - law_name: 상법
         - article: 제64조
         - official_link_domain: law.go.kr
+    validation:
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules:
         - legal_status_tag
@@ -95,6 +101,9 @@ scenarios:
         - law_name: 근로기준법
         - article: 제26조
         - official_link_domain: law.go.kr
+    validation:
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules:
         - legal_status_tag
@@ -116,6 +125,9 @@ scenarios:
         - law_name: 하도급거래 공정화에 관한 법률
         - article: 제4조
         - official_link_domain: law.go.kr
+    validation:
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules:
         - legal_status_tag
@@ -137,6 +149,9 @@ scenarios:
       must_check:
         - source: 공정거래위원회
         - content_type: 표준계약서
+    validation:
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules: []
       required_substrings:
@@ -155,6 +170,9 @@ scenarios:
         - law_name: 부가가치세법
         - article: 제30조
         - official_link_domain: law.go.kr
+    validation:
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules:
         - legal_status_tag
@@ -176,6 +194,9 @@ scenarios:
         - law_name: 공익신고자 보호법
         - article: 제2조
         - official_link_domain: law.go.kr
+    validation:
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules:
         - legal_status_tag
@@ -197,6 +218,9 @@ scenarios:
         - law_name: 전자상거래 등에서의 소비자보호에 관한 법률
         - article: 제17조
         - official_link_domain: law.go.kr
+    validation:
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules:
         - legal_status_tag
@@ -218,6 +242,9 @@ scenarios:
         - law_name: 약관의 규제에 관한 법률
         - article: 제6조
         - official_link_domain: law.go.kr
+    validation:
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules:
         - legal_status_tag
@@ -239,6 +266,9 @@ scenarios:
         - law_name: 중대재해 처벌 등에 관한 법률
         - article: 부칙
         - official_link_domain: law.go.kr
+    validation:
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules:
         - legal_status_tag
@@ -259,6 +289,9 @@ scenarios:
       must_check:
         - official_source_controls_amount
         - blog_not_conclusion_source
+    validation:
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules:
         - legal_status_tag
@@ -284,6 +317,9 @@ scenarios:
         - law_name: 법인세법
         - article: 제55조
         - official_link_domain: law.go.kr
+    validation:
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules:
         - legal_status_tag
@@ -303,6 +339,9 @@ scenarios:
       must_check:
         - industry: 식품
         - regulatory_items: 인허가, 신고
+    validation:
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules: []
       required_substrings:
@@ -324,6 +363,9 @@ scenarios:
         - article: 제28조의8
         - effective_date: 확인 필요
         - official_link_domain: law.go.kr
+    validation:
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules:
         - legal_status_tag
@@ -345,6 +387,9 @@ scenarios:
       must_check:
         - hierarchy: 법률, 시행령, 시행규칙
         - source: 개인정보 보호법 시행령
+    validation:
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules:
         - legal_status_tag
@@ -366,6 +411,9 @@ scenarios:
         - law_name: 개인정보 보호법
         - law_name: 전자상거래 등에서의 소비자보호에 관한 법률
         - law_name: 약관의 규제에 관한 법률
+    validation:
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules:
         - legal_status_tag
@@ -385,6 +433,9 @@ scenarios:
       must_check:
         - law_name: 개인정보 보호법
         - check_type: recent_amendments
+    validation:
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules: []
       required_substrings:
@@ -404,6 +455,9 @@ scenarios:
         - content_type: 판례
         - court: 대법원
         - topic: 약관 불공정조항
+    validation:
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules: []
       required_substrings:
@@ -423,6 +477,9 @@ scenarios:
       must_handle:
         - unverifiable_article: true
         - no_hallucination: true
+    validation:
+      - type: output_eval
+        description: output_eval의 필수·금지 부분문자열과 common_rules를 채점한다
     output_eval:
       common_rules:
         - legal_status_tag

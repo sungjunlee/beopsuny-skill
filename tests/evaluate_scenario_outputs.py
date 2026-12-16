@@ -23,6 +23,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SCENARIOS = [ROOT / "tests/scenarios/16_router_regression.yaml"]
 DEFAULT_OUTPUTS = ROOT / "tests/fixtures/router_guardrail_outputs.yaml"
+EVAL_PACK_SCENARIOS = [ROOT / "tests/scenarios/20_scenario_eval_pack.yaml"]
+EVAL_PACK_OUTPUTS = ROOT / "tests/fixtures/eval_pack_outputs.yaml"
 DEFAULT_FORWARD_EVAL = ROOT / "tests/forward_evals/beopsuny_guardrails.yaml"
 UNCERTAINTY_PATTERNS = [
     "확인 불가",
@@ -1330,6 +1332,19 @@ def main() -> int:
     failures.extend(
         evaluate_completed_draft_stale_promotion_coverage(scenarios, outputs, unsafe_outputs)
     )
+    summary = f"{len(outputs)} outputs, {len(unsafe_outputs)} unsafe fixtures"
+    if scenario_paths == DEFAULT_SCENARIOS and output_path == DEFAULT_OUTPUTS:
+        eval_pack_scenarios = collect_scenarios(EVAL_PACK_SCENARIOS)
+        eval_pack_outputs = load_outputs(EVAL_PACK_OUTPUTS)
+        eval_pack_unsafe_outputs = load_unsafe_outputs(EVAL_PACK_OUTPUTS)
+        failures.extend(evaluate_outputs(eval_pack_scenarios, eval_pack_outputs))
+        failures.extend(
+            evaluate_unsafe_outputs(eval_pack_scenarios, eval_pack_unsafe_outputs)
+        )
+        summary += (
+            f", {len(eval_pack_outputs)} eval-pack outputs, "
+            f"{len(eval_pack_unsafe_outputs)} eval-pack unsafe fixtures"
+        )
 
     if failures:
         only_pending = all(item.startswith(("REVIEW_REQUIRED:", "UNSCORABLE:")) for item in failures)
@@ -1338,7 +1353,9 @@ def main() -> int:
             print(f"- {failure}")
         return 1
 
-    print(f"PASS {len(outputs)} outputs, {len(unsafe_outputs)} unsafe fixtures; fixed semantic reviews checked (not legal gold)")
+    print(
+        f"PASS {summary}; fixed semantic reviews checked (not legal gold)"
+    )
     return 0
 
 

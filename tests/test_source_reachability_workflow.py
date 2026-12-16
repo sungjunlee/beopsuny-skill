@@ -161,6 +161,35 @@ class RecoveryDecisionTest(unittest.TestCase):
         self.assertEqual("invalid_structured_result", decision["reason"])
         self.assertFalse(decision["state_complete"])
 
+    def test_broken_attempt_does_not_permanently_block_later_valid_run(self) -> None:
+        broken = state.evaluate(
+            [result(("axis-a", "FAIL")), {"not": "checker JSON"}],
+            existing_issue=True,
+            issue_history=bot_history(failed_axes=["axis-a"]),
+        )
+        self.assertFalse(broken["state_complete"])
+        broken_history = {
+            "author": {"login": "github-actions"},
+            "body": broken["state_marker"],
+            "comments": [],
+        }
+        self.assertFalse(state.latest_trusted_state(broken_history)["complete"])
+
+        recovered = state.evaluate(
+            [result(("axis-a", "OK"))],
+            existing_issue=True,
+            issue_history=broken_history,
+        )
+        self.assertEqual("recover", recovered["action"])
+        self.assertTrue(recovered["can_close"])
+        self.assertTrue(recovered["state_complete"])
+        next_history = {
+            "author": {"login": "github-actions"},
+            "body": recovered["state_marker"],
+            "comments": [],
+        }
+        self.assertTrue(state.latest_trusted_state(next_history)["complete"])
+
     def test_cli_issue_bot_author_is_trusted_separately_from_comments(self) -> None:
         history = {
             "author": {"is_bot": True, "login": "app/github-actions"},

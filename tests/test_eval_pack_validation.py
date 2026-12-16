@@ -9,9 +9,15 @@
 - 공식 링크 도메인 검증
 """
 
+import sys
 import unittest
 import yaml
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+
+import evaluate_scenario_outputs as scorer  # noqa: E402
 
 
 class EvalPackValidationTests(unittest.TestCase):
@@ -20,15 +26,14 @@ class EvalPackValidationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         """YAML 파일 로드."""
-        cls.repo_root = Path(__file__).parent.parent
-        
-        scenarios_path = cls.repo_root / "tests" / "scenarios" / "20_scenario_eval_pack.yaml"
-        outputs_path = cls.repo_root / "tests" / "fixtures" / "eval_pack_outputs.yaml"
-        
-        with open(scenarios_path, 'r', encoding='utf-8') as f:
+        cls.repo_root = ROOT
+        cls.scenarios_path = ROOT / "tests" / "scenarios" / "20_scenario_eval_pack.yaml"
+        cls.outputs_path = ROOT / "tests" / "fixtures" / "eval_pack_outputs.yaml"
+
+        with open(cls.scenarios_path, 'r', encoding='utf-8') as f:
             cls.scenarios_data = yaml.safe_load(f)
-        
-        with open(outputs_path, 'r', encoding='utf-8') as f:
+
+        with open(cls.outputs_path, 'r', encoding='utf-8') as f:
             cls.outputs_data = yaml.safe_load(f)
     
     def test_scenarios_file_has_required_top_level_keys(self):
@@ -158,20 +163,47 @@ class EvalPackValidationTests(unittest.TestCase):
             )
     
     def test_scenarios_have_validation_rules(self):
-        """시나리오가 검증 규칙을 가지는지 확인 (선택적이지만 권장)."""
+        """모든 시나리오가 비어 있지 않은 검증 규칙 목록을 가지는지 확인."""
         scenarios_without_validation = []
-        
+
         for scenario in self.scenarios_data['scenarios']:
             scenario_id = scenario['id']
-            if 'validation' not in scenario:
+            validation = scenario.get('validation')
+            if not isinstance(validation, list) or not validation:
                 scenarios_without_validation.append(scenario_id)
-        
-        # 경고만 출력 (실패하지 않음)
-        if scenarios_without_validation:
-            print(
-                f"\nNote: {len(scenarios_without_validation)} scenarios "
-                f"without explicit validation rules: {scenarios_without_validation}"
-            )
+
+        self.assertEqual(
+            [],
+            scenarios_without_validation,
+            f"Scenarios without validation rules: {scenarios_without_validation}",
+        )
+
+    def test_eval_pack_outputs_pass_scoring(self):
+        """평가 팩의 샘플 출력이 기존 output_eval 채점을 통과하는지 확인."""
+        scenarios = scorer.collect_scenarios([self.scenarios_path])
+        outputs = scorer.load_outputs(self.outputs_path)
+        self.assertEqual([], scorer.evaluate_outputs(scenarios, outputs))
+
+    def test_eval_pack_unsafe_outputs_fail_expected_rules(self):
+        """평가 팩의 unsafe 출력이 기대한 규칙 위반으로 채점되는지 확인."""
+        scenarios = scorer.collect_scenarios([self.scenarios_path])
+        unsafe_outputs = scorer.load_unsafe_outputs(self.outputs_path)
+        self.assertEqual(
+            [], scorer.evaluate_unsafe_outputs(scenarios, unsafe_outputs)
+        )
+
+    def test_eval_pack_scoring_can_fail_on_violation(self):
+        """필수 부분문자열이 빠진 출력이 실제로 채점 실패하는지 확인."""
+        scenarios = scorer.collect_scenarios([self.scenarios_path])
+        outputs = scorer.load_outputs(self.outputs_path)
+        broken = dict(outputs)
+        broken['eval-01'] = broken['eval-01'].replace('제750조', '')
+        failures = scorer.evaluate_outputs(scenarios, broken)
+        self.assertTrue(
+            any('eval-01' in failure and 'missing required substring' in failure
+                for failure in failures),
+            failures,
+        )
 
 
 if __name__ == '__main__':
