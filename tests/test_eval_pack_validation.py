@@ -15,7 +15,6 @@ import tempfile
 import unittest
 import yaml
 from contextlib import redirect_stdout
-from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -210,82 +209,72 @@ class EvalPackValidationTests(unittest.TestCase):
             failures,
         )
 
-    def run_default_cli(self, eval_pack_outputs=None):
-        """기본 CI 채점 CLI를 고정 날짜와 지정 평가 팩 출력으로 실행한다."""
+
+class EvalPackCliTests(unittest.TestCase):
+    def run_default_cli(self, *, sample="민법 제750조", unsafe="민법"):
+        """기본 CLI에서 합성 평가 팩의 필수 문자열만 채점한다."""
         output = io.StringIO()
-        fixed_today = date(2026, 1, 1)
-
-        class FixedDate(date):
-            @classmethod
-            def today(cls):
-                return fixed_today
-
-        outputs_path = eval_pack_outputs or self.outputs_path
-        with (
-            patch.object(sys, "argv", ["evaluate_scenario_outputs.py"]),
-            patch.object(scorer, "date", FixedDate),
-            patch.object(scorer, "EVAL_PACK_OUTPUTS", outputs_path),
-            redirect_stdout(output),
-        ):
-            exit_code = scorer.main()
+        scenario = {
+            "id": "eval-01",
+            "output_eval": {"required_substrings": ["제750조"]},
+        }
+        fixtures = {
+            "outputs": {"eval-01": sample},
+            "unsafe_outputs": [
+                {"id": "unsafe-01", "scenario_id": "eval-01", "output": unsafe}
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            router_outputs = root / "router_outputs.yaml"
+            scenarios = root / "scenarios.yaml"
+            outputs = root / "outputs.yaml"
+            router_outputs.write_text("outputs: {}", encoding="utf-8")
+            scenarios.write_text(
+                yaml.safe_dump({"scenarios": [scenario]}, allow_unicode=True),
+                encoding="utf-8",
+            )
+            outputs.write_text(
+                yaml.safe_dump(fixtures, allow_unicode=True), encoding="utf-8"
+            )
+            with (
+                patch.object(sys, "argv", ["evaluate_scenario_outputs.py"]),
+                patch.multiple(
+                    scorer,
+                    DEFAULT_SCENARIOS=[],
+                    DEFAULT_OUTPUTS=router_outputs,
+                    EVAL_PACK_SCENARIOS=[scenarios],
+                    EVAL_PACK_OUTPUTS=outputs,
+                ),
+                patch.object(scorer, "common_rule_audit", return_value={}),
+                patch.object(scorer, "evaluate_semantic_cases", return_value=[]),
+                patch.object(
+                    scorer,
+                    "evaluate_completed_draft_stale_promotion_coverage",
+                    return_value=[],
+                ),
+                redirect_stdout(output),
+            ):
+                exit_code = scorer.main()
         return exit_code, output.getvalue()
 
     def test_default_scorer_cli_scores_eval_pack_messages(self):
         """기본 CI 채점 경로가 평가 팩 출력과 unsafe fixture를 함께 채점한다."""
         exit_code, summary = self.run_default_cli()
         self.assertEqual(0, exit_code)
-        self.assertIn(
-            f"{len(self.outputs_data['outputs'])} eval-pack outputs",
-            summary,
-        )
-        self.assertIn(
-            f"{len(self.outputs_data['unsafe_outputs'])} eval-pack unsafe fixtures",
-            summary,
-        )
+        self.assertIn("1 eval-pack outputs", summary)
+        self.assertIn("1 eval-pack unsafe fixtures", summary)
 
     def test_default_scorer_cli_fails_on_eval_pack_violations(self):
         """기본 CLI가 평가 팩 outputs와 unsafe 위반을 실제로 실패 처리한다."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
+        exit_code, summary = self.run_default_cli(sample="민법")
+        self.assertEqual(1, exit_code)
+        self.assertIn("FAIL", summary)
+        self.assertIn("eval-01: missing required substring '제750조'", summary)
 
-            broken_outputs = yaml.safe_load(
-                self.outputs_path.read_text(encoding="utf-8")
-            )
-            broken_outputs["outputs"]["eval-01"] = broken_outputs["outputs"][
-                "eval-01"
-            ].replace("제750조", "")
-            broken_outputs_path = root / "broken_outputs.yaml"
-            broken_outputs_path.write_text(
-                yaml.safe_dump(
-                    broken_outputs, allow_unicode=True, sort_keys=False
-                ),
-                encoding="utf-8",
-            )
-            exit_code, summary = self.run_default_cli(broken_outputs_path)
-            self.assertEqual(1, exit_code)
-            self.assertIn("FAIL", summary)
-            self.assertIn(
-                "eval-01: missing required substring '제750조'", summary
-            )
-
-            broken_unsafe = yaml.safe_load(
-                self.outputs_path.read_text(encoding="utf-8")
-            )
-            unsafe_item = broken_unsafe["unsafe_outputs"][0]
-            unsafe_item["output"] = broken_unsafe["outputs"][
-                unsafe_item["scenario_id"]
-            ]
-            broken_unsafe_path = root / "broken_unsafe.yaml"
-            broken_unsafe_path.write_text(
-                yaml.safe_dump(
-                    broken_unsafe, allow_unicode=True, sort_keys=False
-                ),
-                encoding="utf-8",
-            )
-            exit_code, summary = self.run_default_cli(broken_unsafe_path)
-            self.assertEqual(1, exit_code)
-            self.assertIn(unsafe_item["id"], summary)
-            self.assertIn("unsafe violation not established", summary)
+        exit_code, summary = self.run_default_cli(unsafe="민법 제750조")
+        self.assertEqual(1, exit_code)
+        self.assertIn("unsafe-01: unsafe violation not established", summary)
 
 
 if __name__ == '__main__':
