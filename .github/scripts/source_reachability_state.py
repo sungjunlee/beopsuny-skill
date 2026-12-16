@@ -138,28 +138,46 @@ def evaluate(
     prior_axes = prior_state["failed_axes"] if prior_state else []
     state_complete = prior_state["complete"] if prior_state else not existing_issue
 
-    try:
-        validated = [_validated_attempt(attempt) for attempt in attempts]
-        if not validated:
-            raise ValueError("no attempt results")
-    except ValueError as exc:
-        marker = encode_state(complete=False, failed_axes=prior_axes)
+    validated: list[list[dict[str, str]]] = []
+    validation_error = None
+    for attempt in attempts:
+        try:
+            validated.append(_validated_attempt(attempt))
+        except ValueError as exc:
+            # Keep collecting failures from valid retries after a broken attempt.
+            validation_error = validation_error or str(exc)
+    if validation_error is None and not validated:
+        validation_error = "no attempt results"
+    if validation_error is not None:
+        failed_from_valid = _ordered_unique(
+            check["axis"]
+            for checks in validated
+            for check in checks
+            if check["status"] == "FAIL"
+        )
+        incomplete_axes = _ordered_unique([*prior_axes, *failed_from_valid])
+        marker = encode_state(complete=False, failed_axes=incomplete_axes)
         return {
             "action": "defer" if existing_issue else "none",
             "can_close": False,
             "reason": "invalid_structured_result",
-            "reason_detail": str(exc),
+            "reason_detail": validation_error,
             "attempt_count": len(attempts),
             "prior_state_found": prior_state is not None,
             "state_complete": False,
             "required_axes": [
-                {"axis": axis, "status": "UNKNOWN"} for axis in prior_axes
+                {"axis": axis, "status": "UNKNOWN"} for axis in incomplete_axes
             ],
             "recovered_axes": [],
-            "unresolved_axes": prior_axes,
+            "unresolved_axes": incomplete_axes,
             "final_fail_axes": [],
             "state_marker": marker,
         }
+
+    # A validated run can safely rewrite complete=true: a broken attempt only
+    # blocks that run's close, not the next valid run's state (audit A02).
+    if prior_state is not None:
+        state_complete = True
 
     failed_in_attempts = _ordered_unique(
         check["axis"]
@@ -245,9 +263,9 @@ def main(argv: list[str] | None = None) -> int:
     for path in args.result:
         try:
             attempts.append(_load_json(path))
-        except (OSError, json.JSONDecodeError) as exc:
-            invalid_error = f"{path}: {exc}"
-            break
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            invalid_error = invalid_error or f"{path}: {exc}"
+            attempts.append({"load_error": invalid_error})
 
     history = None
     if args.issue_history:
@@ -255,11 +273,7 @@ def main(argv: list[str] | None = None) -> int:
             history = _load_json(args.issue_history)
         except (OSError, json.JSONDecodeError) as exc:
             invalid_error = f"{args.issue_history}: {exc}"
-
-    if invalid_error:
-        # Feed an invalid object through the same fail-safe path.  The detail is
-        # only diagnostic; the emitted state is deliberately incomplete.
-        attempts = [{"load_error": invalid_error}]
+            attempts.append({"load_error": invalid_error})
 
     decision = evaluate(
         attempts,
