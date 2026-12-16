@@ -907,9 +907,30 @@ class KnowledgeManifestIngestTests(unittest.TestCase):
                     manifest.pop(key)
                 if removals:
                     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                policy_path = Path(tmpdir) / "policy.yaml"
+                policy_path.write_text(
+                    """knowledge_manifest:
+  default_channel: stable
+  channels:
+    stable:
+      url: https://example.invalid/stable.json
+  required_asset_keys:
+    taxonomy:
+      usage: issue_framing_only
+    retrieval_hints:
+      usage: expansion_after_blind_search
+    authority_map.core:
+      usage: post_search_audit_only
+    authority_map.overlay:
+      usage: post_search_audit_only
+    session_schema:
+      usage: validation_reference_only
+""",
+                    encoding="utf-8",
+                )
                 args = [
                     "--policy",
-                    str(POLICY_PATH),
+                    str(policy_path),
                     "--manifest-file",
                     str(manifest_path),
                     *extra_args,
