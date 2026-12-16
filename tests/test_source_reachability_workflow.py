@@ -4,8 +4,12 @@
 from __future__ import annotations
 
 import importlib.util
+import io
+import json
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 
@@ -218,6 +222,43 @@ class RecoveryDecisionTest(unittest.TestCase):
         self.assertEqual("recovery_unconfirmed", later["reason"])
         self.assertFalse(later["can_close"])
         self.assertEqual(["axis-b"], later["unresolved_axes"])
+
+    def test_main_preserves_new_failure_across_non_json_retry(self) -> None:
+        history = bot_history(failed_axes=["axis-a"])
+        with tempfile.TemporaryDirectory() as directory:
+            history_path = Path(directory) / "history.json"
+
+            def run(*contents: str) -> dict:
+                history_path.write_text(json.dumps(history), encoding="utf-8")
+                args = ["--existing-issue", "--issue-history", str(history_path)]
+                for index, content in enumerate(contents, 1):
+                    path = Path(directory) / f"result-attempt-{index}.json"
+                    path.write_text(content, encoding="utf-8")
+                    args.extend(["--result", str(path)])
+                with redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(0, state.main(args))
+                decision = json.loads(output.getvalue())
+                history["body"] = decision["state_marker"]
+                return decision
+
+            broken = run(
+                json.dumps(result(("axis-a", "OK"), ("axis-b", "FAIL"))),
+                "not JSON",
+            )
+            self.assertEqual("invalid_structured_result", broken["reason"])
+            self.assertFalse(broken["can_close"])
+            marker = state.latest_trusted_state(history)
+            self.assertFalse(marker["complete"])
+            self.assertEqual(["axis-a", "axis-b"], marker["failed_axes"])
+
+            later = run(json.dumps(result(("axis-a", "OK"), ("axis-b", "WARN"))))
+            self.assertTrue(later["state_complete"])
+            self.assertFalse(later["can_close"])
+            self.assertEqual("recovery_unconfirmed", later["reason"])
+            self.assertEqual(["axis-b"], later["unresolved_axes"])
+
+            recovered = run(json.dumps(result(("axis-a", "OK"), ("axis-b", "OK"))))
+            self.assertTrue(recovered["can_close"])
 
     def test_cli_issue_bot_author_is_trusted_separately_from_comments(self) -> None:
         history = {
