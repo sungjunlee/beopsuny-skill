@@ -190,6 +190,35 @@ class RecoveryDecisionTest(unittest.TestCase):
         }
         self.assertTrue(state.latest_trusted_state(next_history)["complete"])
 
+    def test_invalid_retry_preserves_new_failures_from_valid_attempt(self) -> None:
+        broken = state.evaluate(
+            [result(("axis-a", "OK"), ("axis-b", "FAIL")), {"not": "checker JSON"}],
+            existing_issue=True,
+            issue_history=bot_history(failed_axes=["axis-a"]),
+        )
+        self.assertEqual("invalid_structured_result", broken["reason"])
+        self.assertFalse(broken["state_complete"])
+        self.assertEqual(["axis-a", "axis-b"], broken["unresolved_axes"])
+        broken_history = {
+            "author": {"login": "github-actions"},
+            "body": broken["state_marker"],
+            "comments": [],
+        }
+        self.assertEqual(
+            ["axis-a", "axis-b"],
+            state.latest_trusted_state(broken_history)["failed_axes"],
+        )
+
+        later = state.evaluate(
+            [result(("axis-a", "OK"), ("axis-b", "WARN"))],
+            existing_issue=True,
+            issue_history=broken_history,
+        )
+        self.assertEqual("defer", later["action"])
+        self.assertEqual("recovery_unconfirmed", later["reason"])
+        self.assertFalse(later["can_close"])
+        self.assertEqual(["axis-b"], later["unresolved_axes"])
+
     def test_cli_issue_bot_author_is_trusted_separately_from_comments(self) -> None:
         history = {
             "author": {"is_bot": True, "login": "app/github-actions"},

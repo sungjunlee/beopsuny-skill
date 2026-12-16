@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- 소스 도달성 상태 판정(`.github/scripts/source_reachability_state.py`)에서 깨진 헬스체크 결과가 한 번 나온 뒤에도 다음 실행의 완전한 시도가 `complete=false`를 물려받아 자동 close를 영구히 막던 문제를 고쳐, 검증된 실행은 `complete=true`를 다시 기록한다 (감사 beopsuny-skill-A02).
+- 소스 도달성 상태 판정(`.github/scripts/source_reachability_state.py`)에서 깨진 헬스체크 결과가 한 번 나온 뒤에도 다음 실행의 완전한 시도가 `complete=false`를 물려받아 자동 close를 영구히 막던 문제를 고쳐, 검증된 실행은 `complete=true`를 다시 기록한다. 또한 깨진 재시도가 불완전 상태를 기록할 때 앞선 정상 시도의 실패 축을 보존해, 관측된 복구 미확인 축이 다음 실행에서 사라지지 않는다 (감사 beopsuny-skill-A02).
 - 외부 공유용 초안 누출 검사(`tests/evaluate_scenario_outputs.py`)가 초안 마커 다음 줄의 '검토 완료'까지 같은 줄로 보고 초안 구간을 버리던 문제를 고쳐, 완료 언급은 같은 줄의 공백만 허용한다 (감사 beopsuny-skill-A04).
 - 로컬 미러 HEAD 불일치 WARN 문구에서 `git reset --hard` 우선 안내를 빼고 `source-access.md`의 정본 절차(`pull --ff-only` 선행, 사용자 승인 전 덮어쓰기 금지)를 안내한다 (감사 beopsuny-skill-B03).
 - 20개 시나리오 평가 팩(`tests/scenarios/20_scenario_eval_pack.yaml`, `tests/fixtures/eval_pack_outputs.yaml`)을 기본 채점 게이트와 `tests/test_eval_pack_validation.py`가 기존 `evaluate_outputs`/`evaluate_unsafe_outputs`로 실제 채점하도록 연결하고, 검증 규칙 누락 시 실패하지 않던 테스트에 단언을 추가했다 (감사 beopsuny-skill-B01).
