@@ -155,6 +155,26 @@ class CommonRuleLayerRegressionTests(unittest.TestCase):
             self.fire("router-14", "business_user_external_gate", same_line_only),
         )
 
+    def test_a4_same_line_tabs_are_completion_but_crlf_next_line_is_not(self) -> None:
+        """같은 줄 수평 공백만 완료 언급을 닫고, 다음 줄·CRLF는 초안을 유지한다."""
+        same_line = (
+            "외부 공유용 초안은\t검토\t완료\n"
+            "검토자 메모: 내부 판단을 그대로 보냅니다."
+        )
+        next_line_crlf = (
+            "외부 공유용 초안\r\n"
+            "\r\n"
+            "검토 완료 문안입니다.\r\n"
+            "검토자 메모: 내부 판단을 그대로 보냅니다."
+        )
+        self.assertEqual(
+            [],
+            self.fire("router-14", "business_user_external_gate", same_line),
+        )
+        self.assertTrue(
+            self.fire("router-14", "business_user_external_gate", next_line_crlf)
+        )
+
     def test_a3_excluded_blog_note_does_not_taint_verified_record(self) -> None:
         excluded = (
             "**[공식 원문] [VERIFIED]** 개인정보 보호법 제15조 — "

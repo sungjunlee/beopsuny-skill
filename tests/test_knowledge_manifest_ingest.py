@@ -866,6 +866,57 @@ class KnowledgeManifestIngestTests(unittest.TestCase):
                     {"1"},
                 )
 
+    def test_manifest_publication_budget_and_required_assets_fail_closed(self) -> None:
+        helper = load_helper()
+        cases = [
+            (
+                "non-privacy vertical",
+                {"vertical": "healthcare"},
+                [],
+                [],
+                "only privacy vertical",
+            ),
+            (
+                "stale publication",
+                {"publication": {"publish_ready": True, "url_status": "stale"}},
+                [],
+                [],
+                "url_status is not live",
+            ),
+            (
+                "negative budget",
+                {},
+                [],
+                ["--max-asset-chars", "-1"],
+                "max_asset_chars must be non-negative",
+            ),
+            (
+                "missing required asset",
+                {},
+                ["retrieval_hints"],
+                [],
+                "manifest missing required asset 'retrieval_hints'",
+            ),
+        ]
+        for label, manifest_overrides, removals, extra_args, expected in cases:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmpdir:
+                manifest_path, _, manifest = self.write_fixture(
+                    Path(tmpdir), manifest_overrides=manifest_overrides
+                )
+                for key in removals:
+                    manifest.pop(key)
+                if removals:
+                    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                args = [
+                    "--policy",
+                    str(POLICY_PATH),
+                    "--manifest-file",
+                    str(manifest_path),
+                    *extra_args,
+                ]
+                with self.assertRaisesRegex(helper.IngestError, expected):
+                    helper.build_packet(helper.parse_args(args))
+
     def test_private_raw_failure_degrades_to_skipped_packet(self) -> None:
         helper = load_helper()
         url = "https://raw.githubusercontent.com/sungjunlee/beopsuny-knowledge/main/_system/manifests/stable.json"

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import io
 import json
@@ -41,6 +42,12 @@ def bot_history(*, complete: bool = True, failed_axes: list[str]) -> dict[str, o
         "body": state.encode_state(complete=complete, failed_axes=failed_axes),
         "comments": [],
     }
+
+
+def raw_marker(payload: object) -> str:
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
+    encoded = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    return f"{state.STATE_PREFIX}{encoded} -->"
 
 
 class RecoveryDecisionTest(unittest.TestCase):
@@ -336,6 +343,185 @@ class RecoveryDecisionTest(unittest.TestCase):
         self.assertFalse(later["can_close"])
         self.assertEqual(["axis-a"], later["unresolved_axes"])
 
+    def test_latest_trusted_state_skips_invalid_markers_and_prefers_newest_bot_comment(
+        self,
+    ) -> None:
+        invalid_markers = [
+            raw_marker("not json"),
+            raw_marker(
+                {"version": 2, "complete": True, "failed_axes": ["axis-invalid"]}
+            ),
+            raw_marker(
+                {"version": 1, "complete": "yes", "failed_axes": ["axis-invalid"]}
+            ),
+            raw_marker(
+                {"version": 1, "complete": True, "failed_axes": ["axis-invalid", 3]}
+            ),
+        ]
+        newest = state.encode_state(complete=True, failed_axes=["axis-comment"])
+        history = {
+            "author": {"login": "github-actions"},
+            "body": "\n".join(
+                [
+                    *invalid_markers,
+                    state.encode_state(complete=True, failed_axes=["axis-body"]),
+                ]
+            ),
+            "comments": [
+                {
+                    "author": {"login": "github-actions"},
+                    "body": state.encode_state(
+                        complete=False, failed_axes=["axis-older"]
+                    ),
+                },
+                {
+                    "author": {"login": "github-actions"},
+                    "body": f"{invalid_markers[0]}\n{newest}",
+                },
+                {
+                    "author": {"login": "someone-else"},
+                    "body": state.encode_state(
+                        complete=True, failed_axes=["axis-human"]
+                    ),
+                },
+            ],
+        }
+        self.assertEqual(
+            {"version": 1, "complete": True, "failed_axes": ["axis-comment"]},
+            state.latest_trusted_state(history),
+        )
+        self.assertIsNone(
+            state.latest_trusted_state(
+                {
+                    "author": {"login": "github-actions"},
+                    "body": "\n".join(invalid_markers),
+                    "comments": [],
+                }
+            )
+        )
+
+    def test_invalid_attempt_shapes_fail_closed_and_preserve_prior_axes(self) -> None:
+        invalid_attempts = [
+            ("no attempts", []),
+            ("non-object", ["not an object"]),
+            ("missing result", [{"checks": [{"axis": "axis-a", "status": "OK"}]}]),
+            (
+                "unknown result",
+                [{"result": "MAYBE", "checks": [{"axis": "axis-a", "status": "OK"}]}],
+            ),
+            ("empty checks", [{"result": "OK", "checks": []}]),
+            (
+                "checks not list",
+                [{"result": "OK", "checks": {"axis": "axis-a", "status": "OK"}}],
+            ),
+            ("check not object", [{"result": "OK", "checks": ["axis-a"]}]),
+            (
+                "invalid status",
+                [{"result": "OK", "checks": [{"axis": "axis-a", "status": "UNKNOWN"}]}],
+            ),
+            (
+                "missing axis",
+                [{"result": "OK", "checks": [{"axis": "", "status": "OK"}]}],
+            ),
+            (
+                "duplicate axis",
+                [
+                    {
+                        "result": "OK",
+                        "checks": [
+                            {"axis": "axis-a", "status": "OK"},
+                            {"axis": "axis-a", "status": "FAIL"},
+                        ],
+                    }
+                ],
+            ),
+        ]
+        for label, attempts in invalid_attempts:
+            with self.subTest(label):
+                decision = state.evaluate(
+                    attempts,
+                    existing_issue=True,
+                    issue_history=bot_history(failed_axes=["axis-a"]),
+                )
+                self.assertEqual("defer", decision["action"])
+                self.assertEqual("invalid_structured_result", decision["reason"])
+                self.assertFalse(decision["can_close"])
+                self.assertFalse(decision["state_complete"])
+                self.assertEqual(["axis-a"], decision["unresolved_axes"])
+                marker = state.latest_trusted_state(
+                    {
+                        "author": {"login": "github-actions"},
+                        "body": decision["state_marker"],
+                        "comments": [],
+                    }
+                )
+                self.assertFalse(marker["complete"])
+                self.assertEqual(["axis-a"], marker["failed_axes"])
+
+    def test_valid_failure_after_incomplete_marker_rewrites_complete_state(
+        self,
+    ) -> None:
+        history = {
+            "author": {"login": "github-actions"},
+            "body": state.encode_state(complete=False, failed_axes=["axis-a"]),
+            "comments": [],
+        }
+        decision = state.evaluate(
+            [result(("axis-a", "OK"), ("axis-b", "FAIL"))],
+            existing_issue=True,
+            issue_history=history,
+        )
+        self.assertEqual("failure", decision["action"])
+        self.assertTrue(decision["state_complete"])
+        self.assertFalse(decision["can_close"])
+        self.assertEqual(["axis-b"], decision["unresolved_axes"])
+        marker = state.latest_trusted_state(
+            {
+                "author": {"login": "github-actions"},
+                "body": decision["state_marker"],
+                "comments": [],
+            }
+        )
+        self.assertTrue(marker["complete"])
+        self.assertEqual(["axis-a", "axis-b"], marker["failed_axes"])
+
+    def test_main_preserves_failure_axes_when_issue_history_is_unreadable(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            history_path = root / "history.json"
+            history_path.write_text("{not json", encoding="utf-8")
+            result_path = root / "result.json"
+            result_path.write_text(
+                json.dumps(result(("axis-a", "OK"), ("axis-b", "FAIL"))),
+                encoding="utf-8",
+            )
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = state.main(
+                    [
+                        "--existing-issue",
+                        "--issue-history",
+                        str(history_path),
+                        "--result",
+                        str(result_path),
+                    ]
+                )
+        decision = json.loads(output.getvalue())
+        self.assertEqual(0, code)
+        self.assertEqual("defer", decision["action"])
+        self.assertEqual("invalid_structured_result", decision["reason"])
+        self.assertFalse(decision["can_close"])
+        self.assertFalse(decision["state_complete"])
+        self.assertEqual(["axis-b"], decision["unresolved_axes"])
+        marker = state.latest_trusted_state(
+            {
+                "author": {"login": "github-actions"},
+                "body": decision["state_marker"],
+                "comments": [],
+            }
+        )
+        self.assertFalse(marker["complete"])
+        self.assertEqual(["axis-b"], marker["failed_axes"])
 
 
 if __name__ == "__main__":

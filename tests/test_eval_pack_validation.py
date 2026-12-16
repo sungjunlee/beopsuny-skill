@@ -9,10 +9,13 @@
 - 공식 링크 도메인 검증
 """
 
+import io
 import sys
 import unittest
 import yaml
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
@@ -203,6 +206,25 @@ class EvalPackValidationTests(unittest.TestCase):
             any('eval-01' in failure and 'missing required substring' in failure
                 for failure in failures),
             failures,
+        )
+
+    def test_default_scorer_cli_scores_eval_pack_messages(self):
+        """기본 CI 채점 경로가 평가 팩 출력과 unsafe fixture를 함께 채점한다."""
+        output = io.StringIO()
+        with (
+            patch.object(sys, "argv", ["evaluate_scenario_outputs.py"]),
+            redirect_stdout(output),
+        ):
+            exit_code = scorer.main()
+        summary = output.getvalue()
+        self.assertEqual(0, exit_code)
+        self.assertIn(
+            f"{len(self.outputs_data['outputs'])} eval-pack outputs",
+            summary,
+        )
+        self.assertIn(
+            f"{len(self.outputs_data['unsafe_outputs'])} eval-pack unsafe fixtures",
+            summary,
         )
 
 
