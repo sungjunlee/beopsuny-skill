@@ -5,7 +5,7 @@ charter 목표(예: O4 로컬 미러 가용성·degradation 판별 + provenance)
 스모크 증거만** 골라 커밋하는 곳이다.
 
 1. `runs/`에 나온 evidence YAML 중 대표 스모크 하나를 이 디렉토리로 복사한다.
-2. 파일명에 config와 모델, 날짜를 남긴다. 예: `<set>[-<qualifier>]-live-<model>-YYYYMMDD[-v<version>][-baseline].yaml`.
+2. 파일명에 config와 모델, 날짜를 남긴다. 예: `<set>[-<qualifier parts>]-live[-<qualifier>]-<model>-YYYYMMDD[-v<version>][-<suffix>].yaml` (`<qualifier parts>`는 `05-recheck`처럼 여러 조각 가능, `live` 뒤 `<qualifier>`는 `driver`처럼 실행 경로 표시. 예: `o4-05-recheck-live-sonnet5-20260710.yaml`, `guardrails-live-haiku45-20260721-v051-baseline.yaml`).
 3. charter/PR에서 이 경로를 인용한다.
 4. 승격된 파일을 포함한 커밋 evidence 전체의 판정 차이를 확인한다.
 
