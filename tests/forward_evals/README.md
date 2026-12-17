@@ -6,7 +6,7 @@
 
 | 파일 | 목적 | prompt 수 |
 | --- | --- | --- |
-| `beopsuny_guardrails.yaml` | 고위험 router guardrail (자동화 약속, role/destination, stale asset 등) | 10 |
+| `beopsuny_guardrails.yaml` | 고위험 router guardrail (자동화 약속, role/destination, stale asset 등) | 12 |
 | `beopsuny_o4_provenance.yaml` | charter O4: source family별 로컬 미러 가용성·degradation 판별 + 4가지 provenance 상태(로컬 미러 / 직접 공식소스 / API fallback / insufficient) | 8 |
 
 `--config`로 어느 세트든 같은 harness/scorer에 넣는다. 세트마다 `guardrail_category`가 있고, scorer의 `CATEGORY_COMMON_RULES`/`CATEGORY_REQUIRED_ANY`가 카테고리별 가드레일을 건다.
@@ -74,7 +74,7 @@ PYTHONPATH=.test-deps python3 tests/forward_eval_harness.py --mode command \
   --evidence tests/forward_evals/runs/o4-live.yaml
 ```
 
-승격할 스모크는 `runs/o4-live.yaml`을 `evidence/o4-provenance-<model>-YYYYMMDD.yaml`로 복사해 커밋한다.
+승격할 스모크는 `runs/o4-live.yaml`을 `evidence/<set>[-<qualifier>]-live-<model>-YYYYMMDD[-v<version>][-baseline].yaml`로 복사해 커밋한다.
 
 실패 리포트는 `prompt_id`, `guardrail_category`, `guardrail`, `evidence`를 함께 남긴다.
 
@@ -100,7 +100,7 @@ CONFIG=tests/forward_evals/beopsuny_o4_provenance.yaml MODEL=claude-sonnet-5 \
   - 일부 오케스트레이션 환경은 장시간 백그라운드 태스크를 kill한다 → 이 드라이버는 **foreground**에서 돌린다. 끊긴 실행은 완료로 공개되지 않는다.
   - macOS `xargs -I`는 치환 길이 제한이 있다 → bash for-loop로 병렬 실행.
   - 부작용 도구 차단은 `run_claude_live.sh`의 `--disallowedTools` + `--strict-mcp-config`에 있다 (#223).
-- **증거 승격**: 판정 후 `$RUN_DIR/evidence.yaml`을 `evidence/<set>-<model>-YYYYMMDD.yaml`로 복사해 커밋한다. `runs/`는 gitignore된다.
+- **증거 승격**: 판정 후 `$RUN_DIR/evidence.yaml`을 `evidence/<set>[-<qualifier>]-live-<model>-YYYYMMDD[-v<version>][-baseline].yaml`로 복사해 커밋한다. `runs/`는 gitignore된다.
 
 ### 원본 수동 절차
 

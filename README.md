@@ -211,6 +211,7 @@ $PYTHON -m py_compile \
   tests/check_changelog_gate.py \
   tests/forward_eval_harness.py \
   tests/check_rescore_baseline.py \
+  .github/scripts/source_reachability_state.py \
   skills/beopsuny/assets/tools/knowledge_manifest_ingest.py \
   tests/test_forward_eval_harness.py \
   tests/test_forward_eval_execution.py \
