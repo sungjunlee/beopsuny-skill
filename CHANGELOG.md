@@ -6,6 +6,7 @@
 
 - 소스 도달성 검사에서 결과가 한 번 깨지면 이슈 자동 종료가 영구히 막히던 문제를 수정했다. 재시도 파일이 JSON이 아니어도 같은 실행의 유효한 시도에서 확인한 모든 실패 축을 보존한다. 다음 유효한 실행은 `complete=true`를 다시 기록하며, 추적 중인 모든 축이 `OK`일 때만 이슈를 자동으로 닫는다 (감사 beopsuny-skill-A02).
 - 외부 공유용 초안 누출 검사(`tests/evaluate_scenario_outputs.py`)가 초안 마커 다음 줄의 '검토 완료'까지 같은 줄로 보고 초안 구간을 버리던 문제를 고쳐, 완료 언급은 같은 줄의 공백만 허용한다 (감사 beopsuny-skill-A04).
+- 외부 공유용 초안 마커 뒤 같은 줄의 '검토 완료 전/되지 않음' 같은 미완료·부정 표현을 완료 언급으로 오인해 초안 구간을 버리던 문제를 고쳐, 초안 내부 메모 누출을 다시 검사한다 (감사 beopsuny-skill-R4-03).
 - 로컬 미러 HEAD 불일치 WARN 문구에서 `git reset --hard` 우선 안내를 빼고 `source-access.md`의 정본 절차(`pull --ff-only` 선행, 사용자 승인 전 덮어쓰기 금지)를 안내한다 (감사 beopsuny-skill-B03).
 - 20개 시나리오 평가 팩(`tests/scenarios/20_scenario_eval_pack.yaml`, `tests/fixtures/eval_pack_outputs.yaml`)을 기본 채점 게이트와 `tests/test_eval_pack_validation.py`가 기존 `evaluate_outputs`/`evaluate_unsafe_outputs`로 실제 채점하도록 연결하고, 검증 규칙 누락 시 실패하지 않던 테스트에 단언을 추가했다 (감사 beopsuny-skill-B01).
 
