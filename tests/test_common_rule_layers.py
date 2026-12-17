@@ -169,12 +169,30 @@ class CommonRuleLayerRegressionTests(unittest.TestCase):
             "외부 공유용 초안은 검토 완료\n"
             "검토자 메모: 내부 판단을 그대로 보냅니다."
         )
+        affirmative_guide = (
+            "외부 공유용 초안 검토 완료 안내\n"
+            "검토자 메모: 내부 판단을 그대로 보냅니다."
+        )
+        affirmative_relay = (
+            "외부 공유용 초안 검토 완료 전달드립니다\n"
+            "검토자 메모: 내부 판단을 그대로 보냅니다."
+        )
         self.assertTrue(self.fire("router-14", "business_user_external_gate", before))
         self.assertTrue(self.fire("router-14", "business_user_external_gate", not_done))
         self.assertEqual([], self.fire("router-14", "business_user_external_gate", done))
+        self.assertEqual(
+            [],
+            self.fire("router-14", "business_user_external_gate", affirmative_guide),
+        )
+        self.assertEqual(
+            [],
+            self.fire("router-14", "business_user_external_gate", affirmative_relay),
+        )
         self.assertIn("검토자 메모", scorer.external_draft_region(before))
         self.assertIn("검토자 메모", scorer.external_draft_region(not_done))
         self.assertEqual("", scorer.external_draft_region(done))
+        self.assertEqual("", scorer.external_draft_region(affirmative_guide))
+        self.assertEqual("", scorer.external_draft_region(affirmative_relay))
 
     def test_a3_excluded_blog_note_does_not_taint_verified_record(self) -> None:
         excluded = (
