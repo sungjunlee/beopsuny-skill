@@ -866,6 +866,115 @@ class KnowledgeManifestIngestTests(unittest.TestCase):
                     {"1"},
                 )
 
+    def test_validate_asset_rejects_missing_fields_and_unpublished_assets(self) -> None:
+        helper = load_helper()
+        content = (
+            "schema_version: 1\nasset_type: taxonomy\n"
+            "usage_mode: issue_framing_only\n"
+        )
+        base = {
+            "id": "x",
+            "version": "1",
+            "url": "file:///x",
+            "sha256": helper.sha256_text(content),
+            "publish_ready": True,
+            "url_status": "live",
+        }
+        for field in ("id", "version", "url", "sha256"):
+            entry = dict(base)
+            entry[field] = ""
+            with self.subTest(missing=field):
+                with self.assertRaisesRegex(
+                    helper.IngestError, f"missing {field}"
+                ):
+                    helper.validate_asset(
+                        "taxonomy", entry, content, "issue_framing_only", {"1"}
+                    )
+        for label, overrides in (
+            ("not publish ready", {"publish_ready": False}),
+            ("stale url", {"url_status": "stale"}),
+        ):
+            entry = {**base, **overrides}
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(
+                    helper.IngestError, "publish-ready live"
+                ):
+                    helper.validate_asset(
+                        "taxonomy", entry, content, "issue_framing_only", {"1"}
+                    )
+
+    def test_partial_delivery_keeps_complete_receipt_and_omits_oversized_section(
+        self,
+    ) -> None:
+        helper = load_helper()
+        long_hints = (
+            "schema_version: 1\nasset_type: retrieval_hints\n"
+            "usage_mode: expansion_after_blind_search\n"
+            + ("x" * 250)
+            + "\nOMITTED_HINT_SENTINEL\n"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            manifest_path, contents, _ = self.write_fixture(
+                root, content_overrides={"retrieval_hints": long_hints}
+            )
+            limit = max(
+                len(text)
+                for key, text in contents.items()
+                if key != "retrieval_hints"
+            )
+            self.assertGreater(len(long_hints), limit)
+            packet = helper.build_packet(
+                helper.parse_args(
+                    [
+                        "--policy",
+                        str(POLICY_PATH),
+                        "--manifest-file",
+                        str(manifest_path),
+                        "--max-asset-chars",
+                        str(limit),
+                    ]
+                )
+            )
+
+        self.assertEqual(packet["status"], "partial")
+        sections = packet["injection_packet"]["rendered_sections"]
+        self.assertEqual(
+            set(sections),
+            {
+                "taxonomy",
+                "authority_map.core",
+                "authority_map.overlay",
+                "session_schema",
+            },
+        )
+        self.assertNotIn("retrieval_hints", sections)
+        self.assertNotIn(
+            "OMITTED_HINT_SENTINEL",
+            json.dumps(packet, ensure_ascii=False),
+        )
+        receipt = {
+            item["key"]: item for item in packet["delivery"]["receipt"]
+        }
+        self.assertEqual(len(receipt), 5)
+        omitted = receipt["retrieval_hints"]
+        self.assertEqual(omitted["status"], "omitted")
+        self.assertEqual(
+            omitted["reason"], "source_exceeds_max_asset_chars"
+        )
+        self.assertEqual(omitted["source_chars"], len(long_hints))
+        self.assertEqual(omitted["delivered_chars"], 0)
+        self.assertIsNone(omitted["delivered_sha256"])
+        for key, section in sections.items():
+            with self.subTest(delivered=key):
+                self.assertEqual(section, contents[key])
+                self.assertEqual(receipt[key]["status"], "delivered")
+                self.assertEqual(
+                    receipt[key]["reason"], "within_max_asset_chars"
+                )
+        self.assertTrue(packet["continue_live_legal_research"])
+        self.assertTrue(packet["injection_packet"]["not_legal_authority"])
+
     def test_manifest_publication_budget_and_required_assets_fail_closed(self) -> None:
         helper = load_helper()
         cases = [

@@ -5,12 +5,14 @@ from __future__ import annotations
 import io
 import json
 import os
+import tempfile
 import unittest
 import urllib.parse
 import urllib.request
 import urllib.response
 from contextlib import redirect_stdout
 from email.message import Message
+from pathlib import Path
 from unittest.mock import patch
 
 from tests.test_knowledge_manifest_ingest import load_helper
@@ -173,6 +175,32 @@ class KnowledgeManifestIOTests(unittest.TestCase):
             TRUSTED_URL: (200, None, b"synthetic body"),
         })
         self.assertTrue(all(request.get_header("Authorization") is None for request in requests))
+
+    def test_knowledge_root_rewrites_only_trusted_main_raw_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            local = root / "example.yaml"
+            local.write_text("synthetic local body", encoding="utf-8")
+            self.assertEqual(
+                "synthetic local body",
+                self.helper.read_text_source(TRUSTED_URL, knowledge_root=root),
+            )
+            other = (
+                "https://raw.githubusercontent.com/sungjunlee/other-repo/main/"
+                "asset.yaml"
+            )
+            transport = MemoryHTTPHandler(
+                {other: (200, None, b"synthetic remote body")}
+            )
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}), transport
+            )
+            with patch.object(
+                urllib.request, "urlopen", side_effect=opener.open
+            ):
+                text = self.helper.read_text_source(other, knowledge_root=root)
+            self.assertEqual(text, "synthetic remote body")
+            self.assertEqual(len(transport.requests), 1)
 
     def test_redirect_auth_failure_keeps_skip_and_strict_exit_behavior(self):
         os.environ["BEOPSUNY_KNOWLEDGE_TOKEN"] = FAKE_TOKEN

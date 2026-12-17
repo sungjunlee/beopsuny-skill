@@ -320,5 +320,51 @@ class FreshnessContractTest(unittest.TestCase):
 
 
 
+class AssetExpiryReasonTests(unittest.TestCase):
+    def test_expiry_reasons_cover_both_axes_and_month_rollover(self) -> None:
+        today = date(2026, 12, 17)
+        self.assertEqual(
+            [],
+            freshness.asset_expiry_reasons(
+                "2027-01",
+                {"last_verified": "2026-12-17", "freshness_days": 1},
+                today,
+            ),
+        )
+        self.assertEqual(
+            ["next_review 2026-11 경과"],
+            freshness.asset_expiry_reasons(
+                "2026-11",
+                {"last_verified": "2026-12-17", "freshness_days": 365},
+                today,
+            ),
+        )
+        self.assertEqual(
+            ["last_verified 2026-11-17 + freshness_days 30일 경과"],
+            freshness.asset_expiry_reasons(
+                "2027-01",
+                {"last_verified": "2026-11-17", "freshness_days": 30},
+                today,
+            ),
+        )
+        self.assertEqual(
+            [
+                "next_review 2026-11 경과",
+                "last_verified 2026-11-17 + freshness_days 30일 경과",
+            ],
+            freshness.asset_expiry_reasons(
+                "2026-11",
+                {"last_verified": "2026-11-17", "freshness_days": 30},
+                today,
+            ),
+        )
+        self.assertEqual(
+            date(2027, 1, 1), freshness.parse_review_due("2026-12")
+        )
+        self.assertEqual(
+            date(2026, 2, 1), freshness.parse_review_due("2026-01")
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -485,6 +485,18 @@ class RecoveryDecisionTest(unittest.TestCase):
         self.assertTrue(marker["complete"])
         self.assertEqual(["axis-a", "axis-b"], marker["failed_axes"])
 
+    def test_existing_issue_with_no_failed_axes_never_closes(self) -> None:
+        decision = state.evaluate(
+            [result(("axis-a", "OK"))],
+            existing_issue=True,
+            issue_history=bot_history(failed_axes=[]),
+        )
+        self.assertEqual("defer", decision["action"])
+        self.assertEqual("no_failed_axes", decision["reason"])
+        self.assertFalse(decision["can_close"])
+        self.assertTrue(decision["state_complete"])
+        self.assertEqual([], decision["required_axes"])
+
     def test_main_preserves_failure_axes_when_issue_history_is_unreadable(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
