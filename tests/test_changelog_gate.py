@@ -183,6 +183,69 @@ class ChangelogRenameGateTest(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertIn("CHANGELOG.md", output)
 
+    def test_no_changelog_marker_requires_nonempty_reason_on_its_own_line(self) -> None:
+        for marker in (
+            "no-changelog: 보관 이동",
+            "- no-changelog: 보관 이동",
+            "* no-changelog: 보관 이동",
+            "> no-changelog: 보관 이동",
+        ):
+            with self.subTest(accepted=marker):
+                self.assertTrue(gate.exempted([marker]))
+        for marker in (
+            "no-changelog:",
+            "no-changelog:   ",
+            "- no-changelog:",
+            "설명 no-changelog: 사유",
+        ):
+            with self.subTest(rejected=marker):
+                self.assertFalse(gate.exempted([marker]))
+
+    def test_non_pull_request_or_missing_event_context_skips_without_git(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            event_path = Path(directory) / "event.json"
+            event_path.write_text(
+                json.dumps({"pull_request": {"base": {}}}), encoding="utf-8"
+            )
+            original = gate.ROOT
+            gate.ROOT = self.repo.path / "missing-repo"
+            try:
+                with mock.patch.dict(
+                    os.environ, {"GITHUB_EVENT_NAME": "push"}, clear=True
+                ):
+                    stdout = StringIO()
+                    with redirect_stdout(stdout):
+                        code = gate.main()
+                self.assertEqual(0, code)
+                self.assertIn("SKIP", stdout.getvalue())
+
+                with mock.patch.dict(
+                    os.environ,
+                    {"GITHUB_EVENT_NAME": "pull_request"},
+                    clear=True,
+                ):
+                    stdout = StringIO()
+                    with redirect_stdout(stdout):
+                        code = gate.main()
+                self.assertEqual(0, code)
+                self.assertIn("GITHUB_EVENT_PATH", stdout.getvalue())
+
+                with mock.patch.dict(
+                    os.environ,
+                    {
+                        "GITHUB_EVENT_NAME": "pull_request",
+                        "GITHUB_EVENT_PATH": str(event_path),
+                    },
+                    clear=True,
+                ):
+                    stdout = StringIO()
+                    with redirect_stdout(stdout):
+                        code = gate.main()
+                self.assertEqual(0, code)
+                self.assertIn("base.sha", stdout.getvalue())
+            finally:
+                gate.ROOT = original
+
 
 if __name__ == "__main__":
     unittest.main()
