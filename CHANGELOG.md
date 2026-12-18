@@ -13,6 +13,7 @@
 ### Added
 
 - 문서 정정: `tests/forward_evals/README.md`의 guardrail prompt 수(12), evidence 승격 파일명 예시, `README.md` `py_compile` 목록(`.github/scripts/source_reachability_state.py`)을 실제와 맞춤 (beopsuny-skill-D12-01/03/05).
+- 문서 정정: `source-access.md`의 korean-law-mcp 실행 명령을 `README.md`와 같은 `npx korean-law-mcp@4.15.6`(Node 20.19+)으로 고정하고, `spec/charter.md` frontmatter를 최신 Decision(2026-10-08)에 맞춰 `last_amended`와 `revision`을 갱신했으며, `tests/forward_evals/README.md`에 `BEOPSUNY_EVAL_RUNTIME_ROOT`, `BEOPSUNY_EVAL_TIMEOUT`(기본 300초), harness 내부 `BEOPSUNY_EVAL_WORKSPACE`를 문서화했다 (BEO-N1, beopsuny-skill-D12-02, F11).
 - 로컬 미러 staleness 판정(`check_mirror`)과 law.go.kr 링크 판정(`check_link`)의 실제 구현을 임시 git 저장소·스텁 네트워크로 직접 호출하는 테스트 (`tests/test_source_reachability_outage.py`) (감사 beopsuny-skill-B02).
 - 감사 수정(A02·A04·B01) 주변과 지식 매니페스트 검증 경계의 회귀 테스트를 보강했다: 도달성 상태 마커 해석·비정상 시도 fail-closed·깨진 이력 보존, 초안 완료 언급의 같은 줄 공백 경계, 기본 평가 CLI의 평가 팩 채점 연결, 매니페스트 게시·예산·필수 자산 거절 경계.
 - 지식 매니페스트 자산 검증·부분 전달, 신선도 만료 판정 두 축, CHANGELOG 예외 마커·이벤트 스킵, 실패 축 없는 도달성 이슈의 비종료 경계에 대한 회귀 테스트를 추가했다.
