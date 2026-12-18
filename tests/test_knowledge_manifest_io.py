@@ -202,6 +202,62 @@ class KnowledgeManifestIOTests(unittest.TestCase):
             self.assertEqual(text, "synthetic remote body")
             self.assertEqual(len(transport.requests), 1)
 
+    def test_knowledge_root_valid_nested_relative_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            nested = root / "privacy/assets/taxonomy.yaml"
+            nested.parent.mkdir(parents=True)
+            nested.write_text("synthetic nested body", encoding="utf-8")
+            source = (
+                "https://raw.githubusercontent.com/sungjunlee/beopsuny-knowledge/"
+                "main/privacy/assets/taxonomy.yaml"
+            )
+            self.assertEqual(
+                "synthetic nested body",
+                self.helper.read_text_source(source, knowledge_root=root),
+            )
+
+    def test_knowledge_root_rejects_traversal_and_encoded_variants(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            root = base / "root"
+            root.mkdir()
+            (base / "outside.yaml").write_text("secret", encoding="utf-8")
+            trusted_prefix = (
+                "https://raw.githubusercontent.com/sungjunlee/beopsuny-knowledge/"
+                "main/"
+            )
+            cases = {
+                "dotdot": "../outside.yaml",
+                "percent_encoded_dotdot": "%2e%2e/outside.yaml",
+                "absolute_suffix": "/etc/passwd",
+                "encoded_absolute_suffix": "%2Fetc%2Fpasswd",
+                "backslash_traversal": "..\\outside.yaml",
+                "encoded_backslash_traversal": "..%5Coutside.yaml",
+                "nul_byte": "example.yaml%00.txt",
+            }
+            for label, relative in cases.items():
+                with self.subTest(label=label):
+                    with self.assertRaises(self.helper.IngestError):
+                        self.helper.read_text_source(
+                            trusted_prefix + relative, knowledge_root=root
+                        )
+
+    def test_knowledge_root_rejects_symlink_escape(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            root = base / "root"
+            root.mkdir()
+            outside = base / "outside.yaml"
+            outside.write_text("secret", encoding="utf-8")
+            (root / "linked.yaml").symlink_to(outside)
+            source = (
+                "https://raw.githubusercontent.com/sungjunlee/beopsuny-knowledge/"
+                "main/linked.yaml"
+            )
+            with self.assertRaises(self.helper.IngestError):
+                self.helper.read_text_source(source, knowledge_root=root)
+
     def test_redirect_auth_failure_keeps_skip_and_strict_exit_behavior(self):
         os.environ["BEOPSUNY_KNOWLEDGE_TOKEN"] = FAKE_TOKEN
         destination = "https://unrelated.example/private.yaml"
