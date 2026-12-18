@@ -2,8 +2,10 @@
 """Fetch and validate beopsuny-knowledge manifest assets.
 
 This helper is intentionally fail-open for legal research: network, auth,
-schema, checksum, or usage-mode failures return a skipped packet unless
-``--strict`` is set. The caller must continue live legal research either way.
+schema, checksum, or usage-mode failures return a skipped packet, and partial
+asset delivery returns a partial packet, unless ``--strict`` is set (which
+returns a nonzero exit code for either). The caller must continue live legal
+research either way.
 """
 
 from __future__ import annotations
@@ -167,6 +169,13 @@ def build_packet(args: argparse.Namespace) -> dict[str, Any]:
             "continue_live_legal_research": True,
             "rendered_sections": rendered_sections,
         }
+        if status == "partial":
+            omitted_keys = [
+                key for key in expected_assets if key not in rendered_sections
+            ]
+            packet["reason"] = (
+                "partial_delivery_some_assets_omitted: " + ", ".join(omitted_keys)
+            )
     else:
         packet["reason"] = "no_complete_asset_section_within_max_asset_chars"
         packet["injection_packet"] = None
@@ -206,7 +215,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         packet = build_packet(args)
-        exit_code = 1 if args.strict and packet["status"] == "skipped" else 0
+        exit_code = (
+            1
+            if args.strict and packet["status"] in {"skipped", "partial"}
+            else 0
+        )
     except Exception as exc:  # noqa: BLE001 - fail-open boundary is the contract.
         packet = skipped_packet(str(exc), max_asset_chars=args.max_asset_chars)
         exit_code = 1 if args.strict else 0

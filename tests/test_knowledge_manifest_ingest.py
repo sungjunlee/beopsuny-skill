@@ -975,6 +975,90 @@ class KnowledgeManifestIngestTests(unittest.TestCase):
         self.assertTrue(packet["continue_live_legal_research"])
         self.assertTrue(packet["injection_packet"]["not_legal_authority"])
 
+    def test_strict_rejects_partial_delivery_while_default_stays_fail_open(
+        self,
+    ) -> None:
+        helper = load_helper()
+        long_hints = (
+            "schema_version: 1\nasset_type: retrieval_hints\n"
+            "usage_mode: expansion_after_blind_search\n"
+            + ("x" * 250)
+            + "\nOMITTED_HINT_SENTINEL\n"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            manifest_path, contents, _ = self.write_fixture(
+                root, content_overrides={"retrieval_hints": long_hints}
+            )
+            limit = max(
+                len(text)
+                for key, text in contents.items()
+                if key != "retrieval_hints"
+            )
+            self.assertGreater(len(long_hints), limit)
+            base_args = [
+                "--policy",
+                str(POLICY_PATH),
+                "--manifest-file",
+                str(manifest_path),
+                "--knowledge-root",
+                str(root),
+                "--max-asset-chars",
+                str(limit),
+            ]
+            results: dict[bool, tuple[int, dict[str, object]]] = {}
+            for strict in (False, True):
+                with self.subTest(strict=strict):
+                    output = io.StringIO()
+                    with redirect_stdout(output):
+                        exit_code = helper.main(
+                            base_args + (["--strict"] if strict else [])
+                        )
+                    results[strict] = (exit_code, json.loads(output.getvalue()))
+
+        strict_exit, strict_packet = results[True]
+        fail_open_exit, fail_open_packet = results[False]
+        self.assertEqual(strict_exit, 1)
+        self.assertEqual(fail_open_exit, 0)
+        self.assertEqual(strict_packet, fail_open_packet)
+        self.assertEqual(strict_packet["status"], "partial")
+        self.assertIn("partial_delivery_some_assets_omitted", strict_packet["reason"])
+        self.assertIn("retrieval_hints", strict_packet["reason"])
+        self.assertTrue(strict_packet["continue_live_legal_research"])
+        self.assertIsNotNone(strict_packet["injection_packet"])
+        sections = strict_packet["injection_packet"]["rendered_sections"]
+        self.assertEqual(
+            set(sections),
+            {
+                "taxonomy",
+                "authority_map.core",
+                "authority_map.overlay",
+                "session_schema",
+            },
+        )
+        self.assertEqual(len(strict_packet["assets"]), 5)
+        receipt = strict_packet["delivery"]["receipt"]
+        self.assertEqual(len(receipt), 5)
+        receipt_by_key = {item["key"]: item for item in receipt}
+        self.assertEqual(set(receipt_by_key), set(contents))
+        omitted = receipt_by_key["retrieval_hints"]
+        self.assertEqual(omitted["status"], "omitted")
+        self.assertEqual(omitted["reason"], "source_exceeds_max_asset_chars")
+        self.assertEqual(omitted["source_chars"], len(long_hints))
+        self.assertEqual(omitted["delivered_chars"], 0)
+        self.assertIsNone(omitted["delivered_sha256"])
+        for key, section in sections.items():
+            with self.subTest(delivered=key):
+                self.assertEqual(section, contents[key])
+                row = receipt_by_key[key]
+                self.assertEqual(row["status"], "delivered")
+                self.assertEqual(row["reason"], "within_max_asset_chars")
+                self.assertEqual(row["source_chars"], len(contents[key]))
+                self.assertEqual(row["delivered_chars"], len(contents[key]))
+                self.assertEqual(
+                    row["source_sha256"], row["delivered_sha256"]
+                )
+
     def test_manifest_publication_budget_and_required_assets_fail_closed(self) -> None:
         helper = load_helper()
         cases = [
