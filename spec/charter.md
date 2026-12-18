@@ -1,6 +1,6 @@
 ---
-last_amended: 2026-09-08
-revision: 7
+last_amended: 2026-10-08
+revision: 8
 ---
 
 # beopsuny-skill Charter
