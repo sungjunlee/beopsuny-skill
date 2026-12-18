@@ -356,11 +356,11 @@ def citation_record_lines(output: str) -> list[str]:
 
 
 LEGAL_BASIS_BINDING = re.compile(
-    r"(?:[가-힣A-Za-z·]+법상|제\s*\d+\s*조(?:의\s*\d+)?(?:에\s*따라|에\s*의하면))"
+    r"(?:[가-힣A-Za-z·]{1,64}법상|제\s*\d+\s*조(?:의\s*\d+)?(?:에\s*따라|에\s*의하면))"
 )
 DECLARATIVE_SENTENCE_END = re.compile(r"니다\s*[.!?…]?(?:\s|$)")
 LEGAL_ARTICLE_REFERENCE = re.compile(
-    r"[가-힣A-Za-z·]+법\s*(?:제\s*\d+\s*조(?:의\s*\d+)?|§\s*\d+)"
+    r"[가-힣A-Za-z·]{1,64}법\s*(?:제\s*\d+\s*조(?:의\s*\d+)?|§\s*\d+)"
 )
 LIST_ITEM_PREFIX = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 LEGAL_RELATION_MARKER = re.compile(r"(?:→|—)")
@@ -393,7 +393,8 @@ STATUS_MARK = re.compile(
 )
 # 두 글자 법명(민법·상법·형법·헌법)은 `{2,}법`에 안 걸린다.
 # "개인정보 보호법"은 공백 때문에 "보호법"만 잡히므로 접미 겹침으로 잇는다.
-STATUTE_NAME = re.compile(r"민법|상법|형법|헌법|[가-힣A-Za-z·]{2,}법")
+# 상한을 둬 긴 한글/Latin 열에서의 이차 역추적을 막는다(실제 법명은 64자 미만).
+STATUTE_NAME = re.compile(r"민법|상법|형법|헌법|[가-힣A-Za-z·]{2,64}법")
 
 
 def contains_status_tag(text: str) -> bool:
