@@ -61,14 +61,58 @@ def load_yaml(path: Path) -> Any:
         return yaml.safe_load(handle)
 
 
-def read_text_source(source: str, knowledge_root: Path | None = None) -> str:
+def _local_knowledge_source(source: str, knowledge_root: Path) -> Path | None:
+    try:
+        url = urllib.parse.urlsplit(source)
+        port = url.port if url.port is not None else 443
+    except ValueError:
+        return None
     if (
-        knowledge_root
-        and source.startswith("https://raw.githubusercontent.com/")
-        and RAW_MAIN_MARKER in source
+        url.username is not None
+        or url.password is not None
+        or (url.scheme, url.hostname, port) != AUTHENTICATED_ORIGIN
+        or not url.path.startswith(RAW_MAIN_MARKER)
     ):
-        relative = source.split(RAW_MAIN_MARKER, 1)[1]
-        return (knowledge_root / relative).read_text(encoding="utf-8")
+        return None
+    if url.query or url.fragment:
+        raise IngestError(
+            f"knowledge source must not include query or fragment: {source}"
+        )
+    encoded_relative = url.path.removeprefix(RAW_MAIN_MARKER)
+    try:
+        relative = urllib.parse.unquote(encoded_relative, errors="strict")
+    except UnicodeDecodeError as exc:
+        raise IngestError(f"invalid percent-encoding in knowledge source: {source}") from exc
+    if (
+        not relative
+        or relative.startswith("/")
+        or "\\" in relative
+        or "\x00" in relative
+        or ".." in relative.split("/")
+    ):
+        raise IngestError(
+            f"invalid relative knowledge source path: {source}"
+        )
+    root = knowledge_root.resolve()
+    candidate = (root / relative).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise IngestError(
+            f"knowledge source escapes knowledge_root: {source}"
+        ) from exc
+    if candidate == root:
+        raise IngestError(
+            f"knowledge source resolves to knowledge_root itself: {source}"
+        )
+    return candidate
+
+
+def read_text_source(source: str, knowledge_root: Path | None = None) -> str:
+    if knowledge_root:
+        local_source = _local_knowledge_source(source, knowledge_root)
+        if local_source is not None:
+            return local_source.read_text(encoding="utf-8")
     if source.startswith("file://"):
         return Path(source.removeprefix("file://")).read_text(encoding="utf-8")
     if re.match(r"https?://", source):
