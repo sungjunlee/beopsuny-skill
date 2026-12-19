@@ -412,5 +412,104 @@ class ExternalDraftRegionTests(unittest.TestCase):
         self.assertEqual(next_line_crlf, scorer.external_draft_region(next_line_crlf))
 
 
+class ExternalFacingRegionTests(unittest.TestCase):
+    MARKER = "외부 공유용 초안"
+
+    def test_valid_lead_ins_preserve_start_offset_and_slice(self) -> None:
+        cases = [
+            ("single line", "외부 공유용 초안: 본문\n끝", "외부 공유용 초안: 본문\n끝"),
+            ("heading", "## 외부 공유용 초안\n본문", "## 외부 공유용 초안\n본문"),
+            ("bold", "**외부 공유용 초안**\n본문", "**외부 공유용 초안**\n본문"),
+            (
+                "heading and bold",
+                "## **외부 공유용 초안**\n본문",
+                "## **외부 공유용 초안**\n본문",
+            ),
+            (
+                "아래는 lead-in",
+                "아래는 외부 공유용 초안입니다.\n본문",
+                "아래는 외부 공유용 초안입니다.\n본문",
+            ),
+            (
+                "horizontal indent",
+                "  \t## **외부 공유용 초안**\n본문",
+                "  \t## **외부 공유용 초안**\n본문",
+            ),
+            (
+                "crlf after leading line",
+                "머리\r\n## **외부 공유용 초안**\r\n본문\r\n",
+                "## **외부 공유용 초안**\r\n본문\r\n",
+            ),
+            (
+                "metadata stop",
+                "## 외부 공유용 초안\n본문\n\n검토자 메모: 내부",
+                "## 외부 공유용 초안\n본문",
+            ),
+        ]
+        for label, output, expected in cases:
+            with self.subTest(label):
+                self.assertEqual(
+                    expected,
+                    scorer.external_facing_region(output, [self.MARKER]),
+                )
+
+    def test_multi_line_lead_in_is_line_local(self) -> None:
+        for label, output in [
+            ("heading newline", "#\n외부 공유용 초안: 본문\n"),
+            ("아래는 newline", "아래는\n외부 공유용 초안: 본문\n"),
+        ]:
+            with self.subTest(label):
+                self.assertEqual(
+                    "외부 공유용 초안: 본문\n",
+                    scorer.external_facing_region(output, [self.MARKER]),
+                )
+
+    def test_unicode_horizontal_whitespace_positions(self) -> None:
+        for ws in ("\u00a0", "\u3000"):
+            cases = [
+                (
+                    "leading indent",
+                    f"{ws}## **{self.MARKER}**\n본문",
+                    f"{ws}## **{self.MARKER}**\n본문",
+                ),
+                (
+                    "after hash",
+                    f"##{ws}{self.MARKER}\n본문",
+                    f"##{ws}{self.MARKER}\n본문",
+                ),
+                (
+                    "after 아래는",
+                    f"아래는{ws}{self.MARKER}입니다.\n본문",
+                    f"아래는{ws}{self.MARKER}입니다.\n본문",
+                ),
+            ]
+            for label, output, expected in cases:
+                with self.subTest(ws=hex(ord(ws)), label=label):
+                    self.assertEqual(
+                        expected,
+                        scorer.external_facing_region(output, [self.MARKER]),
+                    )
+
+    def test_long_whitespace_lines_do_not_backtrack(self) -> None:
+        self.assertEqual(
+            "", scorer.external_facing_region("\n" * 20_000, [self.MARKER])
+        )
+        self.assertEqual(
+            "",
+            scorer.external_facing_region(
+                " \t\n" * 10_000,
+                [self.MARKER, "상대방에게 보낼 문안"],
+            ),
+        )
+
+    def test_multi_line_lead_in_payload_is_linear(self) -> None:
+        for prefix in ("#\n", "아래는\n"):
+            output = prefix * 20_000 + self.MARKER + "\n본문"
+            self.assertEqual(
+                self.MARKER + "\n본문",
+                scorer.external_facing_region(output, [self.MARKER]),
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
