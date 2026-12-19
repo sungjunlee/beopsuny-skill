@@ -46,12 +46,427 @@ class MemoryHTTPHandler(urllib.request.BaseHandler):
     https_open = http_open
 
 
+class TrackingStream(io.BytesIO):
+    def __init__(self, data: bytes):
+        super().__init__(data)
+        self.total_read = 0
+        self.unbounded_reads = []
+        self.read_sizes = []
+
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            self.unbounded_reads.append(size)
+            raise AssertionError("unbounded read")
+        self.read_sizes.append(size)
+        data = super().read(size)
+        self.total_read += len(data)
+        return data
+
+
+class BoundedMemoryHTTPHandler(urllib.request.BaseHandler):
+    handler_order = 100
+
+    def __init__(self, replies):
+        self.replies = replies
+        self.requests = []
+        self.streams = {}
+
+    def http_open(self, request):
+        self.requests.append(request)
+        status, headers_dict, body = self.replies[request.full_url]
+        headers = Message()
+        if isinstance(headers_dict, dict):
+            header_items = headers_dict.items()
+        else:
+            header_items = headers_dict or []
+        for key, value in header_items:
+            headers[key] = value
+        stream = TrackingStream(body)
+        self.streams[request.full_url] = stream
+        response = urllib.response.addinfourl(
+            stream, headers, request.full_url, status
+        )
+        response.msg = "synthetic response"
+        return response
+
+    https_open = http_open
+
+
 class KnowledgeManifestIOTests(unittest.TestCase):
     def setUp(self):
         self.helper = load_helper()
         self.environment = patch.dict(os.environ, {}, clear=True)
         self.environment.start()
         self.addCleanup(self.environment.stop)
+
+    def patched_transport(self, transport):
+        original_build_opener = urllib.request.build_opener
+
+        def build_opener(*handlers):
+            return original_build_opener(
+                urllib.request.ProxyHandler({}), transport, *handlers
+            )
+
+        return patch.object(
+            urllib.request, "build_opener", side_effect=build_opener
+        )
+
+    def fetch_with_headers(self, headers, body, max_bytes=16):
+        transport = BoundedMemoryHTTPHandler({
+            TRUSTED_URL: (200, headers, body)
+        })
+        with self.patched_transport(transport):
+            text = self.helper.read_text_source(
+                TRUSTED_URL, max_bytes=max_bytes
+            )
+        return text, transport.streams[TRUSTED_URL]
+
+    def test_oversized_streaming_http_response_rejected_before_full_read(self):
+        max_bytes = 16
+        body = b"a" * 100
+        transport = BoundedMemoryHTTPHandler({TRUSTED_URL: (200, {}, body)})
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), transport
+        )
+        with (
+            patch.object(urllib.request, "urlopen", side_effect=opener.open),
+            self.assertRaises(ValueError),
+        ):
+            self.helper.read_text_source(TRUSTED_URL, max_bytes=max_bytes)
+        stream = transport.streams[TRUSTED_URL]
+        self.assertEqual(stream.unbounded_reads, [])
+        self.assertLessEqual(stream.total_read, max_bytes + 1)
+        self.assertLess(stream.total_read, len(body))
+
+    def test_oversized_http_content_length_rejected_before_read(self):
+        max_bytes = 16
+        body = b"a" * 100
+        transport = BoundedMemoryHTTPHandler({
+            TRUSTED_URL: (200, {"Content-Length": str(max_bytes + 1)}, body)
+        })
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), transport
+        )
+        with (
+            patch.object(urllib.request, "urlopen", side_effect=opener.open),
+            self.assertRaises(ValueError),
+        ):
+            self.helper.read_text_source(TRUSTED_URL, max_bytes=max_bytes)
+        stream = transport.streams[TRUSTED_URL]
+        self.assertEqual(stream.total_read, 0)
+        self.assertEqual(stream.unbounded_reads, [])
+
+    def test_oversized_local_file_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "source.yaml"
+            path.write_bytes(b"a" * 17)
+            with self.assertRaises(ValueError):
+                self.helper.read_text_source(str(path), max_bytes=16)
+
+    def test_exact_max_bytes_accepted_for_http_and_local(self):
+        max_bytes = 16
+        body = b"a" * max_bytes
+        transport = BoundedMemoryHTTPHandler({
+            TRUSTED_URL: (200, {"Content-Length": str(max_bytes)}, body)
+        })
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), transport
+        )
+        with patch.object(urllib.request, "urlopen", side_effect=opener.open):
+            text = self.helper.read_text_source(
+                TRUSTED_URL, max_bytes=max_bytes
+            )
+        self.assertEqual(text, "a" * max_bytes)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "source.yaml"
+            path.write_bytes(body)
+            self.assertEqual(
+                self.helper.read_text_source(str(path), max_bytes=max_bytes),
+                "a" * max_bytes,
+            )
+
+    def test_redirect_response_body_respects_max_bytes(self):
+        max_bytes = 16
+        destination = "https://unrelated.example/asset.yaml"
+        redirect_body = b"r" * 100
+        transport = BoundedMemoryHTTPHandler({
+            TRUSTED_URL: (302, {"Location": destination}, redirect_body),
+            destination: (200, {}, b"final"),
+        })
+        with (
+            self.patched_transport(transport),
+            self.assertRaises(ValueError),
+        ):
+            self.helper.read_text_source(TRUSTED_URL, max_bytes=max_bytes)
+        stream = transport.streams[TRUSTED_URL]
+        self.assertEqual(stream.unbounded_reads, [])
+        self.assertLessEqual(stream.total_read, max_bytes + 1)
+        self.assertLess(stream.total_read, len(redirect_body))
+
+    def test_redirect_chain_bounds_each_hop_response_body(self):
+        max_bytes = 16
+        middle = "https://unrelated.example/redirect"
+        final = "https://unrelated.example/final.yaml"
+        transport = BoundedMemoryHTTPHandler({
+            TRUSTED_URL: (302, {"Location": middle}, b""),
+            middle: (307, {"Location": final}, b"m" * 100),
+            final: (200, {}, b"final"),
+        })
+        with (
+            self.patched_transport(transport),
+            self.assertRaises(ValueError),
+        ):
+            self.helper.read_text_source(TRUSTED_URL, max_bytes=max_bytes)
+        for url in (TRUSTED_URL, middle):
+            stream = transport.streams[url]
+            self.assertEqual(stream.unbounded_reads, [])
+            self.assertLessEqual(stream.total_read, max_bytes + 1)
+        self.assertNotIn(final, transport.streams)
+
+    def test_redirect_response_body_within_cap_is_followed(self):
+        destination = "https://unrelated.example/asset.yaml"
+        transport = BoundedMemoryHTTPHandler({
+            TRUSTED_URL: (302, {"Location": destination}, b"small"),
+            destination: (200, {}, b"final body"),
+        })
+        with self.patched_transport(transport):
+            text = self.helper.read_text_source(TRUSTED_URL, max_bytes=16)
+        self.assertEqual(text, "final body")
+
+    def test_redirect_premature_eof_with_content_length_rejected(self):
+        destination = "https://unrelated.example/asset.yaml"
+        transport = BoundedMemoryHTTPHandler({
+            TRUSTED_URL: (
+                302,
+                {"Location": destination, "Content-Length": "10"},
+                b"short",
+            ),
+            destination: (200, {}, b"final"),
+        })
+        with (
+            self.patched_transport(transport),
+            self.assertRaisesRegex(ValueError, "incomplete response body"),
+        ):
+            self.helper.read_text_source(TRUSTED_URL, max_bytes=16)
+        self.assertNotIn(destination, transport.streams)
+        self.assertTrue(transport.streams[TRUSTED_URL].closed)
+
+    def test_redirect_content_length_headers_validated(self):
+        destination = "https://unrelated.example/asset.yaml"
+        cases = (
+            ([("Content-Length", "100")], b"", "maximum size"),
+            ([("Content-Length", "5x")], b"hello", "invalid Content-Length"),
+            (
+                [("Content-Length", "5"), ("Content-Length", "6")],
+                b"hello",
+                "conflicting Content-Length",
+            ),
+        )
+        for extra, body, message in cases:
+            with self.subTest(headers=extra):
+                headers = [("Location", destination), *extra]
+                transport = BoundedMemoryHTTPHandler({
+                    TRUSTED_URL: (302, headers, body),
+                    destination: (200, {}, b"final"),
+                })
+                with (
+                    self.patched_transport(transport),
+                    self.assertRaisesRegex(ValueError, message),
+                ):
+                    self.helper.read_text_source(TRUSTED_URL, max_bytes=16)
+                self.assertNotIn(destination, transport.streams)
+                self.assertEqual(transport.streams[TRUSTED_URL].total_read, 0)
+
+    def test_redirect_with_matching_or_chunked_length_is_followed(self):
+        destination = "https://unrelated.example/asset.yaml"
+        for extra, body in (
+            ({"Content-Length": "5"}, b"small"),
+            ({"Content-Length": "5, 5"}, b"small"),
+            ({"Content-Length": "10", "Transfer-Encoding": "chunked"}, b"small"),
+        ):
+            with self.subTest(headers=extra):
+                transport = BoundedMemoryHTTPHandler({
+                    TRUSTED_URL: (302, {"Location": destination, **extra}, body),
+                    destination: (200, {}, b"final body"),
+                })
+                with self.patched_transport(transport):
+                    text = self.helper.read_text_source(
+                        TRUSTED_URL, max_bytes=16
+                    )
+                self.assertEqual(text, "final body")
+
+    def test_bounded_redirect_handler_still_drops_token(self):
+        os.environ["BEOPSUNY_KNOWLEDGE_TOKEN"] = FAKE_TOKEN
+        destination = "https://unrelated.example/asset.yaml"
+        transport = MemoryHTTPHandler({
+            TRUSTED_URL: (302, destination, b""),
+            destination: (200, None, b"synthetic body"),
+        })
+        with self.patched_transport(transport):
+            text = self.helper.read_text_source(TRUSTED_URL)
+        self.assertEqual(text, "synthetic body")
+        self.assertEqual(len(transport.requests), 2)
+        self.assertEqual(
+            transport.requests[0].get_header("Authorization"),
+            f"Bearer {FAKE_TOKEN}",
+        )
+        self.assertIsNone(transport.requests[1].get_header("Authorization"))
+
+    def test_premature_eof_with_content_length_rejected(self):
+        transport = BoundedMemoryHTTPHandler({
+            TRUSTED_URL: (200, {"Content-Length": "10"}, b"short")
+        })
+        with (
+            self.patched_transport(transport),
+            self.assertRaisesRegex(ValueError, "incomplete response body"),
+        ):
+            self.helper.read_text_source(TRUSTED_URL, max_bytes=16)
+
+    def test_chunked_response_does_not_require_content_length_match(self):
+        text, _ = self.fetch_with_headers(
+            {"Content-Length": "10", "Transfer-Encoding": "chunked"},
+            b"short",
+        )
+        self.assertEqual(text, "short")
+
+    def test_duplicate_equivalent_content_length_accepted(self):
+        for headers in (
+            [("Content-Length", "5"), ("Content-Length", "5")],
+            {"Content-Length": "5, 5"},
+        ):
+            with self.subTest(headers=headers):
+                text, _ = self.fetch_with_headers(headers, b"hello")
+                self.assertEqual(text, "hello")
+
+    def test_conflicting_content_length_rejected(self):
+        for headers in (
+            [("Content-Length", "5"), ("Content-Length", "6")],
+            {"Content-Length": "5, 6"},
+        ):
+            with self.subTest(headers=headers):
+                with self.assertRaisesRegex(ValueError, "conflicting Content-Length"):
+                    self.fetch_with_headers(headers, b"hello")
+
+    def test_duplicate_oversized_content_length_rejected(self):
+        for headers in (
+            [("Content-Length", "100"), ("Content-Length", "100")],
+            {"Content-Length": "100, 100"},
+        ):
+            with self.subTest(headers=headers):
+                with self.assertRaisesRegex(ValueError, "maximum size"):
+                    self.fetch_with_headers(headers, b"a" * 100)
+
+    def test_malformed_content_length_rejected(self):
+        for value in ("not-a-number", "", "5,", "5x", "-1", "1.5", "  "):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "invalid Content-Length"):
+                    self.fetch_with_headers({"Content-Length": value}, b"hello")
+
+    def test_zero_and_negative_max_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            empty = Path(directory) / "empty.yaml"
+            empty.write_bytes(b"")
+            nonempty = Path(directory) / "nonempty.yaml"
+            nonempty.write_bytes(b"x")
+            self.assertEqual(
+                self.helper.read_text_source(str(empty), max_bytes=0), ""
+            )
+            with self.assertRaisesRegex(ValueError, "maximum size"):
+                self.helper.read_text_source(str(nonempty), max_bytes=0)
+            with self.assertRaisesRegex(ValueError, "non-negative"):
+                self.helper.read_text_source(str(nonempty), max_bytes=-1)
+        text, _ = self.fetch_with_headers({"Content-Length": "0"}, b"", max_bytes=0)
+        self.assertEqual(text, "")
+        with self.assertRaisesRegex(ValueError, "maximum size"):
+            self.fetch_with_headers({}, b"x", max_bytes=0)
+
+    def test_non_regular_file_rejected_without_blocking(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("os.mkfifo unavailable")
+        with tempfile.TemporaryDirectory() as directory:
+            fifo = Path(directory) / "source.pipe"
+            os.mkfifo(fifo)
+            for source in (str(fifo), f"file://{fifo}"):
+                with self.subTest(source=source):
+                    with self.assertRaisesRegex(
+                        ValueError, "not a regular file"
+                    ):
+                        self.helper.read_text_source(source, max_bytes=16)
+
+    def test_local_text_normalizes_universal_newlines(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "source.yaml"
+            path.write_bytes(b"line1\r\nline2\rline3\n")
+            for source in (str(path), f"file://{path}"):
+                with self.subTest(source=source):
+                    self.assertEqual(
+                        self.helper.read_text_source(source),
+                        "line1\nline2\nline3\n",
+                    )
+            path.write_bytes(b"a\r\nb")
+            self.assertEqual(
+                self.helper.read_text_source(str(path), max_bytes=4), "a\nb"
+            )
+            with self.assertRaisesRegex(ValueError, "maximum size"):
+                self.helper.read_text_source(str(path), max_bytes=3)
+
+    def test_local_knowledge_source_normalizes_universal_newlines(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            local = root / "example.yaml"
+            local.write_bytes(b"a\r\nb\rc")
+            self.assertEqual(
+                self.helper.read_text_source(TRUSTED_URL, knowledge_root=root),
+                "a\nb\nc",
+            )
+
+    def test_invalid_utf8_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "source.yaml"
+            path.write_bytes(b"\xff\xfe")
+            with self.assertRaises(UnicodeDecodeError):
+                self.helper.read_text_source(str(path))
+        transport = BoundedMemoryHTTPHandler({
+            TRUSTED_URL: (200, {}, b"\xff\xfe")
+        })
+        with (
+            self.patched_transport(transport),
+            self.assertRaises(UnicodeDecodeError),
+        ):
+            self.helper.read_text_source(TRUSTED_URL, max_bytes=16)
+
+    def test_multi_chunk_reads_accepted_and_bounded(self):
+        chunk_size = self.helper._io._READ_CHUNK_BYTES
+        body = b"a" * (chunk_size * 2 + 37)
+        transport = BoundedMemoryHTTPHandler({
+            TRUSTED_URL: (200, {}, body)
+        })
+        with self.patched_transport(transport):
+            text = self.helper.read_text_source(
+                TRUSTED_URL, max_bytes=len(body)
+            )
+        self.assertEqual(text, body.decode("utf-8"))
+        stream = transport.streams[TRUSTED_URL]
+        self.assertEqual(stream.total_read, len(body))
+        self.assertGreaterEqual(len(stream.read_sizes), 3)
+        self.assertEqual(stream.unbounded_reads, [])
+        oversized = body + b"x"
+        max_bytes = chunk_size + 10
+        transport = BoundedMemoryHTTPHandler({
+            TRUSTED_URL: (200, {}, oversized)
+        })
+        with (
+            self.patched_transport(transport),
+            self.assertRaisesRegex(ValueError, "maximum size"),
+        ):
+            self.helper.read_text_source(
+                TRUSTED_URL, max_bytes=max_bytes
+            )
+        stream = transport.streams[TRUSTED_URL]
+        self.assertEqual(stream.unbounded_reads, [])
+        self.assertEqual(stream.total_read, max_bytes + 1)
+        self.assertLess(stream.total_read, len(oversized))
+        self.assertGreaterEqual(len(stream.read_sizes), 2)
 
     def read_requests(self, source, replies):
         transport = MemoryHTTPHandler(replies)
