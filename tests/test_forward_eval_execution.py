@@ -599,6 +599,89 @@ class ForwardExecutionTests(unittest.TestCase):
             self.assertEqual(summary["passed"], 0)
             self.assertIn("INCOMPLETE", result.stdout)
 
+    @staticmethod
+    def _claude_live_env(root: Path, args_file: Path) -> dict[str, str]:
+        context = root / "context.md"
+        context.write_text("synthetic context", encoding="utf-8")
+        prompt = root / "prompt.txt"
+        prompt.write_text("synthetic prompt\n", encoding="utf-8")
+        output = root / "output.txt"
+        fake = root / "fake-claude.sh"
+        fake.write_text(
+            "#!/bin/sh\n"
+            'printf "%s\\n" "$@" > "$FAKE_ARGS_FILE"\n'
+            "cat > /dev/null\n"
+            "printf 'synthetic answer\\n'\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("BEOPSUNY_EVAL_")
+        }
+        env.update(
+            BEOPSUNY_EVAL_CONTEXT_FILE=str(context),
+            BEOPSUNY_EVAL_PROMPT_FILE=str(prompt),
+            BEOPSUNY_EVAL_OUTPUT_FILE=str(output),
+            BEOPSUNY_EVAL_PROMPT_ID="fwd-12-cross-matter-scope-boundary",
+            BEOPSUNY_EVAL_CLAUDE_BIN=str(fake),
+            FAKE_ARGS_FILE=str(args_file),
+        )
+        return env
+
+    def test_run_claude_live_forwards_max_turns_only_when_set(self):
+        runner = harness.ROOT / "tests/forward_evals/run_claude_live.sh"
+        for label, extra, expected in (
+            ("unset", {}, None),
+            ("positive", {"BEOPSUNY_EVAL_MAX_TURNS": "12"}, ["--max-turns", "12"]),
+            ("leading-zeros", {"BEOPSUNY_EVAL_MAX_TURNS": "005"}, ["--max-turns", "5"]),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                args_file = root / "args.txt"
+                env = self._claude_live_env(root, args_file)
+                env.update(extra)
+                result = harness.subprocess.run(
+                    ["bash", str(runner)],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    (root / "output.txt").read_text(encoding="utf-8"),
+                    "synthetic answer\n",
+                )
+                args = args_file.read_text(encoding="utf-8").splitlines()
+                if expected is None:
+                    self.assertNotIn("--max-turns", args)
+                else:
+                    self.assertEqual(args.count("--max-turns"), 1)
+                    index = args.index("--max-turns")
+                    self.assertEqual(args[index:index + 2], expected)
+
+    def test_run_claude_live_rejects_invalid_max_turns(self):
+        runner = harness.ROOT / "tests/forward_evals/run_claude_live.sh"
+        for value in ("0", "-1", "abc", "1.5"):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                args_file = root / "args.txt"
+                env = self._claude_live_env(root, args_file)
+                env["BEOPSUNY_EVAL_MAX_TURNS"] = value
+                result = harness.subprocess.run(
+                    ["bash", str(runner)],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(
+                    "BEOPSUNY_EVAL_MAX_TURNS must be a positive integer",
+                    result.stderr,
+                )
+                self.assertFalse(args_file.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

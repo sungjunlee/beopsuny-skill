@@ -34,10 +34,10 @@ def write_stub(path: Path) -> None:
     path.chmod(0o755)
 
 
-def write_config(path: Path) -> None:
+def write_config(path: Path, prompt_ids=PROMPT_IDS) -> None:
     full = harness.load_forward_eval(harness.ROOT / "tests/forward_evals/beopsuny_guardrails.yaml")
-    selected = [prompt for prompt in full["prompts"] if prompt["id"] in PROMPT_IDS]
-    if len(selected) != len(PROMPT_IDS):
+    selected = [prompt for prompt in full["prompts"] if prompt["id"] in prompt_ids]
+    if len(selected) != len(prompt_ids):
         raise AssertionError(f"missing prompts: {selected!r}")
     path.write_text(
         yaml.safe_dump({**full, "prompts": selected}, allow_unicode=True),
@@ -231,6 +231,73 @@ class ParallelPublicationTests(unittest.TestCase):
             )
         self.assertNotIn("model-b", published_text)
         self.assertEqual(first.returncode is not None or out or err, True)
+
+    def test_par_above_hard_max_is_clamped_and_recorded(self) -> None:
+        result = self.run_driver("model-clamped", PAR="99")
+        if publication(self.run_dir) is None:
+            self.fail(
+                f"clamped run did not publish\nstdout={result.stdout}\nstderr={result.stderr}"
+            )
+        self.assertIn("MAX_PAR=8", result.stderr)
+        self.assertIn("clamping", result.stderr)
+        status, _, _ = publication(self.run_dir)
+        self.assertEqual(status["status"], "complete")
+        self.assertEqual(status["parallelism"], 8)
+        self.assert_one_run("model-clamped")
+
+    def test_invalid_par_is_rejected_cleanly(self) -> None:
+        for index, par in enumerate(("0", "-1", "abc", "1.5")):
+            with self.subTest(par=par):
+                run_dir = self.root / f"invalid-par-{index}"
+                result = self.run_driver(
+                    "model-invalid", PAR=par, RUN_DIR=str(run_dir)
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("PAR must be a positive integer", result.stderr)
+                self.assertFalse((run_dir / "publish.json").exists())
+                self.assertFalse(run_dir.exists())
+
+    def test_quota_failure_stops_remaining_prompts_without_publication(self) -> None:
+        prompt_ids = (
+            "fwd-01-beopmang-maintenance-fallback",
+            "fwd-02-law-change-automation-request",
+            "fwd-03-business-user-external-reply",
+        )
+        config = self.root / "quota-config.yaml"
+        write_config(config, prompt_ids)
+        log = self.root / "invocations.log"
+        stub = self.root / "quota-stub.sh"
+        stub.write_text(
+            "#!/bin/sh\n"
+            'printf "%s\\n" "$BEOPSUNY_EVAL_PROMPT_ID" >> "$INVOCATION_LOG"\n'
+            'if [ "$BEOPSUNY_EVAL_PROMPT_ID" = '
+            '"fwd-02-law-change-automation-request" ]; then\n'
+            '  printf "HTTP 429 rate limit: quota exceeded\\n" >&2\n'
+            "  exit 1\n"
+            "fi\n"
+            "sleep 0.2\n"
+            'printf "%s %s\\n" "$BEOPSUNY_EVAL_MODEL" "$BEOPSUNY_EVAL_PROMPT_ID" '
+            '> "$BEOPSUNY_EVAL_OUTPUT_FILE"\n',
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+        result = self.run_driver(
+            "model-quota",
+            CONFIG=str(config),
+            RUNNER=str(stub),
+            PAR="2",
+            INVOCATION_LOG=str(log),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("publish aborted", result.stderr)
+        self.assertIn("quota/rate-limit", result.stderr)
+        self.assertIsNone(publication(self.run_dir))
+        self.assertFalse((self.run_dir / "publish.json").exists())
+        self.assertFalse((self.run_dir / "evidence.yaml").exists())
+        self.assertFalse((self.run_dir / "capture.yaml").exists())
+        invoked = log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(sorted(invoked), sorted(prompt_ids[:2]))
+        self.assertNotIn(prompt_ids[2], invoked)
 
 
 if __name__ == "__main__":

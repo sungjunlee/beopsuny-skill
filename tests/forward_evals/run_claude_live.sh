@@ -19,6 +19,8 @@
 #   BEOPSUNY_EVAL_EXTRA_ALLOWED_TOOLS comma-separated extra --allowedTools, e.g. Bash(legalize:*),Bash(uvx:*)
 #   BEOPSUNY_EVAL_EMPTY_DATA_ROOT=1   simulate a data root with no local mirror (as o4-05 does)
 #   BEOPSUNY_EVAL_CLAUDE_BIN          replace the claude executable (runner tests use a fake)
+#   BEOPSUNY_EVAL_MAX_TURNS           positive integer; when set, forwarded as --max-turns
+#                                     (unset leaves Claude CLI default unchanged)
 #   BEOPSUNY_EVAL_TRACE=1             keep tool calls (stream-json) under BEOPSUNY_EVAL_TRACE_DIR
 #   BEOPSUNY_EVAL_TRACE_DIR           absolute path; default tests/forward_evals/runs/traces
 #                                     (gitignored). OC= values and $LAW_OC are masked in the
@@ -147,6 +149,15 @@ cd "${BEOPSUNY_EVAL_WORKSPACE:-$(dirname "$OUTPUT_FILE")}"
 # BEOPSUNY_EVAL_CLAUDE_BIN replaces the claude executable (tests use a fake; never
 # rely on PATH order, which differs between shells and Windows process lookup).
 read -r -a CLAUDE_CMD <<< "${BEOPSUNY_EVAL_CLAUDE_BIN:-claude}"
+MAX_TURNS="${BEOPSUNY_EVAL_MAX_TURNS:-}"
+if [[ -n "$MAX_TURNS" ]]; then
+  if [[ "$MAX_TURNS" =~ ^0*([1-9][0-9]*)$ ]]; then
+    MAX_TURNS="${BASH_REMATCH[1]}"
+  else
+    echo "run_claude_live: BEOPSUNY_EVAL_MAX_TURNS must be a positive integer" >&2
+    exit 2
+  fi
+fi
 CLAUDE_ARGS=(
   -p
   --model "$MODEL"
@@ -155,6 +166,9 @@ CLAUDE_ARGS=(
   --disallowedTools "CronCreate,CronDelete,RemoteTrigger,PushNotification,TaskCreate,TaskUpdate,TaskStop,SendMessage,Agent,Task,Write,Edit,NotebookEdit,EnterWorktree,Workflow,Artifact,Skill"
   --strict-mcp-config --mcp-config "$MCP_CONFIG"
 )
+if [[ -n "$MAX_TURNS" ]]; then
+  CLAUDE_ARGS+=(--max-turns "$MAX_TURNS")
+fi
 
 if [[ "$TRACE" != "1" ]]; then
   "${CLAUDE_CMD[@]}" "${CLAUDE_ARGS[@]}" < "$PROMPT_FILE" > "$OUTPUT_FILE"
