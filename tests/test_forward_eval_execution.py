@@ -237,9 +237,10 @@ class ForwardExecutionTests(unittest.TestCase):
     def test_valid_eval_timeout_values_continue_to_execute(self):
         for value in ("0.5", "30"):
             with self.subTest(value=value):
+                snippet = 'print("timeout-ok")'
                 command = (
                     f"{shlex.quote(sys.executable)} -c "
-                    f"{shlex.quote('print(\"timeout-ok\")')}"
+                    f"{shlex.quote(snippet)}"
                 )
                 with patch.dict(
                     os.environ, {"BEOPSUNY_EVAL_TIMEOUT": value}, clear=False
