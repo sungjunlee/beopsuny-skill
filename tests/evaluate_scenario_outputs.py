@@ -710,8 +710,11 @@ def external_facing_region(output: str, markers: list[str]) -> str:
         # `검토자 메모: 외부 공유용 초안 작성 시 ...` 같은 본문 인용은 열지
         # 않는다. 무엇이 리드인인지는 시나리오의 external_region_markers가
         # 선언한다.
+        # 리드인 공백은 수평 공백만 허용한다. `\s*`는 개행을 넘어 마커를 찾을 수
+        # 있어 공백 줄이 많은 출력에서 `^`마다 문자열 끝까지 훑는 이차 역추적이
+        # 생긴다. 줄 안의 start 오프셋과 슬라이스 의미는 그대로 둔다.
         lead_in = (
-            rf"^\s*(?:#{{1,6}}\s*)?(?:\*{{0,2}})?(?:아래는\s*)?{re.escape(marker)}"
+            rf"^[ \t]*(?:#{{1,6}}[ \t]*)?(?:\*{{0,2}})?(?:아래는[ \t]*)?{re.escape(marker)}"
         )
         for match in re.finditer(lead_in, output, re.MULTILINE):
             tail = output[match.start() :]
