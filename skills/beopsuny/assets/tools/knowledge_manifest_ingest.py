@@ -40,6 +40,7 @@ yaml_header = _validate.yaml_header
 manifest_asset_entries = _validate.manifest_asset_entries
 validate_publication = _validate.validate_publication
 validate_asset = _validate.validate_asset
+loads_strict_json = _io.loads_strict_json
 load_yaml = _io.load_yaml
 read_text_source = _io.read_text_source
 RAW_MAIN_MARKER = _io.RAW_MAIN_MARKER
@@ -60,7 +61,11 @@ def delivery_profile(max_asset_chars: int | None) -> str:
 
 
 def build_packet(args: argparse.Namespace) -> dict[str, Any]:
-    policy = load_yaml(Path(args.policy))
+    policy_path = Path(args.policy)
+    if policy_path.suffix.lower() == ".json":
+        policy = loads_strict_json(read_text_source(str(policy_path)))
+    else:
+        policy = load_yaml(policy_path)
     manifest_policy = policy.get("knowledge_manifest") or {}
     channel = args.channel or manifest_policy.get("default_channel", "stable")
     channels = manifest_policy.get("channels") or {}
@@ -78,7 +83,7 @@ def build_packet(args: argparse.Namespace) -> dict[str, Any]:
     knowledge_root = (
         Path(args.knowledge_root).resolve() if args.knowledge_root else None
     )
-    manifest = json.loads(
+    manifest = loads_strict_json(
         read_text_source(str(manifest_source), knowledge_root=knowledge_root)
     )
     manifest_channel = manifest.get("channel")
