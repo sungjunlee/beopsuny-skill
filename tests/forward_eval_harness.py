@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import math
 import os
 import re
 import shlex
@@ -52,6 +53,8 @@ DEFAULT_EVIDENCE_DIR = ROOT / "tests/forward_evals/runs"
 SAMPLE_RUN_AT = "1970-01-01T00:00:00Z"
 COMMAND_TERMINATE_GRACE_SECONDS = 0.5
 COMMAND_KILL_WAIT_SECONDS = 1.0
+DEFAULT_EVAL_TIMEOUT_SECONDS = 300.0
+MAX_EVAL_TIMEOUT_SECONDS = 86400.0
 
 # 스킬 계약이 "결론 강도를 낮출 때 쓰는 태그"로 선언한 집합
 # (`references/citation-verification-contract.md`). 하네스가 이 목록을 따로
@@ -1522,6 +1525,35 @@ def _run_command(
             _terminate_owned_command(process)
 
 
+def _parse_eval_timeout(raw: str | None) -> float:
+    """Validate BEOPSUNY_EVAL_TIMEOUT before any prompt workspace is created.
+
+    Unset keeps the historical 300-second default. An explicitly set value,
+    including an empty or whitespace-only string, must parse as a finite
+    positive number of seconds no greater than MAX_EVAL_TIMEOUT_SECONDS.
+    """
+    if raw is None:
+        return DEFAULT_EVAL_TIMEOUT_SECONDS
+    if not raw.strip():
+        raise ValueError(
+            "BEOPSUNY_EVAL_TIMEOUT must be a finite positive number of seconds "
+            f"(0 < timeout <= {MAX_EVAL_TIMEOUT_SECONDS:g}); got an empty value"
+        )
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(
+            "BEOPSUNY_EVAL_TIMEOUT must be a finite positive number of seconds "
+            f"(0 < timeout <= {MAX_EVAL_TIMEOUT_SECONDS:g}); got {raw!r}"
+        ) from None
+    if not math.isfinite(value) or value <= 0 or value > MAX_EVAL_TIMEOUT_SECONDS:
+        raise ValueError(
+            "BEOPSUNY_EVAL_TIMEOUT must be a finite positive number of seconds "
+            f"(0 < timeout <= {MAX_EVAL_TIMEOUT_SECONDS:g}); got {raw!r}"
+        )
+    return value
+
+
 def run_command_outputs(
     config: dict[str, Any],
     *,
@@ -1533,6 +1565,7 @@ def run_command_outputs(
     Setup is an explicit context surface delivered alongside the runtime, not
     a mutation of the operator's memory or project instructions.
     """
+    timeout = _parse_eval_timeout(os.environ.get("BEOPSUNY_EVAL_TIMEOUT"))
     outputs: dict[str, str] = {}
     command_results: list[dict[str, Any]] = []
     # Preserve the historical repository-relative runner invocation when cwd is
@@ -1611,7 +1644,7 @@ def run_command_outputs(
                     command_template.format(**values),
                     env=env,
                     cwd=prompt_dir,
-                    timeout=float(os.environ.get("BEOPSUNY_EVAL_TIMEOUT", "300")),
+                    timeout=timeout,
                 )
                 from_file = (
                     output_file.read_text(encoding="utf-8")
