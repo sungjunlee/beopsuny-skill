@@ -46,12 +46,116 @@ class MemoryHTTPHandler(urllib.request.BaseHandler):
     https_open = http_open
 
 
+class TrackingStream(io.BytesIO):
+    def __init__(self, data: bytes):
+        super().__init__(data)
+        self.total_read = 0
+        self.unbounded_reads = []
+
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            self.unbounded_reads.append(size)
+            raise AssertionError("unbounded read")
+        data = super().read(size)
+        self.total_read += len(data)
+        return data
+
+
+class BoundedMemoryHTTPHandler(urllib.request.BaseHandler):
+    handler_order = 100
+
+    def __init__(self, replies):
+        self.replies = replies
+        self.requests = []
+        self.streams = {}
+
+    def http_open(self, request):
+        self.requests.append(request)
+        status, headers_dict, body = self.replies[request.full_url]
+        headers = Message()
+        for key, value in (headers_dict or {}).items():
+            headers[key] = value
+        stream = TrackingStream(body)
+        self.streams[request.full_url] = stream
+        response = urllib.response.addinfourl(
+            stream, headers, request.full_url, status
+        )
+        response.msg = "synthetic response"
+        return response
+
+    https_open = http_open
+
+
 class KnowledgeManifestIOTests(unittest.TestCase):
     def setUp(self):
         self.helper = load_helper()
         self.environment = patch.dict(os.environ, {}, clear=True)
         self.environment.start()
         self.addCleanup(self.environment.stop)
+
+    def test_oversized_streaming_http_response_rejected_before_full_read(self):
+        max_bytes = 16
+        body = b"a" * 100
+        transport = BoundedMemoryHTTPHandler({TRUSTED_URL: (200, {}, body)})
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), transport
+        )
+        with (
+            patch.object(urllib.request, "urlopen", side_effect=opener.open),
+            self.assertRaises(ValueError),
+        ):
+            self.helper.read_text_source(TRUSTED_URL, max_bytes=max_bytes)
+        stream = transport.streams[TRUSTED_URL]
+        self.assertEqual(stream.unbounded_reads, [])
+        self.assertLessEqual(stream.total_read, max_bytes + 1)
+        self.assertLess(stream.total_read, len(body))
+
+    def test_oversized_http_content_length_rejected_before_read(self):
+        max_bytes = 16
+        body = b"a" * 100
+        transport = BoundedMemoryHTTPHandler({
+            TRUSTED_URL: (200, {"Content-Length": str(max_bytes + 1)}, body)
+        })
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), transport
+        )
+        with (
+            patch.object(urllib.request, "urlopen", side_effect=opener.open),
+            self.assertRaises(ValueError),
+        ):
+            self.helper.read_text_source(TRUSTED_URL, max_bytes=max_bytes)
+        stream = transport.streams[TRUSTED_URL]
+        self.assertEqual(stream.total_read, 0)
+        self.assertEqual(stream.unbounded_reads, [])
+
+    def test_oversized_local_file_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "source.yaml"
+            path.write_bytes(b"a" * 17)
+            with self.assertRaises(ValueError):
+                self.helper.read_text_source(str(path), max_bytes=16)
+
+    def test_exact_max_bytes_accepted_for_http_and_local(self):
+        max_bytes = 16
+        body = b"a" * max_bytes
+        transport = BoundedMemoryHTTPHandler({
+            TRUSTED_URL: (200, {"Content-Length": str(max_bytes)}, body)
+        })
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), transport
+        )
+        with patch.object(urllib.request, "urlopen", side_effect=opener.open):
+            text = self.helper.read_text_source(
+                TRUSTED_URL, max_bytes=max_bytes
+            )
+        self.assertEqual(text, "a" * max_bytes)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "source.yaml"
+            path.write_bytes(body)
+            self.assertEqual(
+                self.helper.read_text_source(str(path), max_bytes=max_bytes),
+                "a" * max_bytes,
+            )
 
     def read_requests(self, source, replies):
         transport = MemoryHTTPHandler(replies)
