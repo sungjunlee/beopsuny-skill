@@ -233,6 +233,68 @@ class KnowledgeManifestIOTests(unittest.TestCase):
             text = self.helper.read_text_source(TRUSTED_URL, max_bytes=16)
         self.assertEqual(text, "final body")
 
+    def test_redirect_premature_eof_with_content_length_rejected(self):
+        destination = "https://unrelated.example/asset.yaml"
+        transport = BoundedMemoryHTTPHandler({
+            TRUSTED_URL: (
+                302,
+                {"Location": destination, "Content-Length": "10"},
+                b"short",
+            ),
+            destination: (200, {}, b"final"),
+        })
+        with (
+            self.patched_transport(transport),
+            self.assertRaisesRegex(ValueError, "incomplete response body"),
+        ):
+            self.helper.read_text_source(TRUSTED_URL, max_bytes=16)
+        self.assertNotIn(destination, transport.streams)
+        self.assertTrue(transport.streams[TRUSTED_URL].closed)
+
+    def test_redirect_content_length_headers_validated(self):
+        destination = "https://unrelated.example/asset.yaml"
+        cases = (
+            ([("Content-Length", "100")], b"", "maximum size"),
+            ([("Content-Length", "5x")], b"hello", "invalid Content-Length"),
+            (
+                [("Content-Length", "5"), ("Content-Length", "6")],
+                b"hello",
+                "conflicting Content-Length",
+            ),
+        )
+        for extra, body, message in cases:
+            with self.subTest(headers=extra):
+                headers = [("Location", destination), *extra]
+                transport = BoundedMemoryHTTPHandler({
+                    TRUSTED_URL: (302, headers, body),
+                    destination: (200, {}, b"final"),
+                })
+                with (
+                    self.patched_transport(transport),
+                    self.assertRaisesRegex(ValueError, message),
+                ):
+                    self.helper.read_text_source(TRUSTED_URL, max_bytes=16)
+                self.assertNotIn(destination, transport.streams)
+                self.assertEqual(transport.streams[TRUSTED_URL].total_read, 0)
+
+    def test_redirect_with_matching_or_chunked_length_is_followed(self):
+        destination = "https://unrelated.example/asset.yaml"
+        for extra, body in (
+            ({"Content-Length": "5"}, b"small"),
+            ({"Content-Length": "5, 5"}, b"small"),
+            ({"Content-Length": "10", "Transfer-Encoding": "chunked"}, b"small"),
+        ):
+            with self.subTest(headers=extra):
+                transport = BoundedMemoryHTTPHandler({
+                    TRUSTED_URL: (302, {"Location": destination, **extra}, body),
+                    destination: (200, {}, b"final body"),
+                })
+                with self.patched_transport(transport):
+                    text = self.helper.read_text_source(
+                        TRUSTED_URL, max_bytes=16
+                    )
+                self.assertEqual(text, "final body")
+
     def test_bounded_redirect_handler_still_drops_token(self):
         os.environ["BEOPSUNY_KNOWLEDGE_TOKEN"] = FAKE_TOKEN
         destination = "https://unrelated.example/asset.yaml"

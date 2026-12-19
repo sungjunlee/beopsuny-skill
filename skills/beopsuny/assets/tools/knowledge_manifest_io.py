@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import os
 import re
 import stat
@@ -131,16 +132,16 @@ def _read_bounded_stream(stream: Any, max_bytes: int, source: str) -> bytes:
     return data
 
 
-def _read_bounded_response(
-    response: Any, max_bytes: int, source: str
+def _read_bounded_body(
+    stream: Any, headers: Any, max_bytes: int, source: str
 ) -> bytes:
-    headers = _response_headers(response)
+    """Read one HTTP body under the cap, validating its declared length."""
     declared_length = _parse_content_length(headers, source)
     if declared_length is not None and declared_length > max_bytes:
         raise ValueError(
             f"source exceeds maximum size of {max_bytes} bytes: {source}"
         )
-    data = _read_bounded_stream(response, max_bytes, source)
+    data = _read_bounded_stream(stream, max_bytes, source)
     if (
         declared_length is not None
         and not _is_chunked(headers)
@@ -151,6 +152,14 @@ def _read_bounded_response(
             f"expected {declared_length} bytes, got {len(data)}"
         )
     return data
+
+
+def _read_bounded_response(
+    response: Any, max_bytes: int, source: str
+) -> bytes:
+    return _read_bounded_body(
+        response, _response_headers(response), max_bytes, source
+    )
 
 
 def _read_bounded_local(path: Path, max_bytes: int, source: str) -> bytes:
@@ -191,44 +200,22 @@ def _local_text_source(path: Path, max_bytes: int, source: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-class _BoundedRedirectStream:
-    """Limit bytes drained from an intermediate redirect response body."""
+class _ValidatedRedirectBody(io.BytesIO):
+    """Replay an already validated redirect body; closing releases the response."""
 
-    def __init__(self, stream: Any, max_bytes: int, source: str):
-        self._stream = stream
-        self._max_bytes = max_bytes
-        self._source = source
-        self._total_read = 0
-
-    def read(self, size: int = -1) -> bytes:
-        remaining = self._max_bytes + 1 - self._total_read
-        if remaining <= 0:
-            raise self._too_large()
-        if size is None or size < 0:
-            limit = remaining
-        else:
-            limit = min(size, remaining)
-        chunk = self._stream.read(limit)
-        self._total_read += len(chunk)
-        if self._total_read > self._max_bytes:
-            raise self._too_large()
-        return chunk
-
-    def _too_large(self) -> ValueError:
-        return ValueError(
-            f"source exceeds maximum size of {self._max_bytes} bytes: "
-            f"{self._source}"
-        )
+    def __init__(self, data: bytes, response: Any):
+        super().__init__(data)
+        self._response = response
 
     def close(self) -> None:
-        self._stream.close()
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._stream, name)
+        try:
+            super().close()
+        finally:
+            self._response.close()
 
 
 class _BoundedRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Bound redirect response bodies and apply the cap to every hop."""
+    """Hold every redirect hop's body to the same checks as the final response."""
 
     def __init__(self, max_bytes: int, source: str):
         super().__init__()
@@ -236,11 +223,18 @@ class _BoundedRedirectHandler(urllib.request.HTTPRedirectHandler):
         self.source = source
 
     def http_error_302(self, req, fp, code, msg, headers):
-        bounded = _BoundedRedirectStream(fp, self.max_bytes, self.source)
+        # Validate before following: urllib would otherwise drain the hop's
+        # body unbounded and silently accept a truncated one.
         try:
-            return super().http_error_302(req, bounded, code, msg, headers)
+            data = _read_bounded_body(fp, headers, self.max_bytes, self.source)
         except Exception:
-            bounded.close()
+            fp.close()
+            raise
+        body = _ValidatedRedirectBody(data, fp)
+        try:
+            return super().http_error_302(req, body, code, msg, headers)
+        except Exception:
+            body.close()
             raise
 
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
