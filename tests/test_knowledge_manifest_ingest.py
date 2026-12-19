@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import hashlib
+import http.client
 import io
 import json
 import subprocess
@@ -303,7 +304,7 @@ class KnowledgeManifestIngestTests(unittest.TestCase):
             with self.subTest(raw=raw), patch.object(
                 helper, "read_text_source", return_value=raw
             ) as read:
-                with self.assertRaises(ValueError) as error:
+                with self.assertRaises(helper.IngestError) as error:
                     helper.build_packet(args)
                 self.assertEqual(str(error.exception), reason)
                 read.assert_called_once_with("manifest.json", knowledge_root=None)
@@ -385,7 +386,7 @@ class KnowledgeManifestIngestTests(unittest.TestCase):
             policy.write_text(json.dumps(helper.load_yaml(POLICY_PATH)), encoding="utf-8-sig")
             self.assertEqual(helper.build_packet(args)["status"], "ready")
             policy.write_text('{"channels": {"stable": {}, "stable": {}}}', encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "duplicate JSON key: 'stable'"):
+            with self.assertRaisesRegex(helper.IngestError, "duplicate JSON key: 'stable'"):
                 helper.build_packet(args)
 
     def test_temp_manifest_validates_assets_and_builds_packet(self) -> None:
@@ -1301,6 +1302,106 @@ class KnowledgeManifestIngestTests(unittest.TestCase):
             self.assertTrue(packet["continue_live_legal_research"])
             self.assertIsNone(packet["injection_packet"])
             self.assertEqual(packet["delivery"]["status"], "failed_before_delivery")
+
+    def assert_expected_skip(self, helper, args, reason="") -> None:
+        for flags, expected in (([], 0), (["--strict"], 1)):
+            with self.subTest(args=args, flags=flags):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    result = helper.main(args + flags)
+                self.assertEqual(result, expected)
+                self.assertEqual(stderr.getvalue(), "")
+                packet = json.loads(stdout.getvalue())
+                self.assertEqual(packet["status"], "skipped")
+                self.assertTrue(packet["continue_live_legal_research"])
+                self.assertIsNone(packet["injection_packet"])
+                self.assertTrue(packet["reason"])
+                self.assertIn(reason, packet["reason"])
+
+    def test_cli_rejects_invalid_manifest_sources(self) -> None:
+        helper = load_helper()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "manifest.json"
+            args = ["--manifest-file", str(path)]
+            for data, reason in (
+                (b"{", "Expecting"),
+                (b"[" * 100000, "recursion"),
+                (b'{"a":1,"a":2}', "duplicate JSON key"),
+                (b"NaN", "invalid JSON constant"),
+                (b"1e999", "non-finite JSON number"),
+                (b"[]", "must be an object"),
+                (b"\xff", "utf-8"),
+            ):
+                with self.subTest(data=data):
+                    path.write_bytes(data)
+                    self.assert_expected_skip(helper, args, reason)
+            with patch.object(helper._io, "DEFAULT_MAX_SOURCE_BYTES", 0):
+                self.assert_expected_skip(helper, args, "exceeds maximum size")
+            self.assert_expected_skip(helper, ["--manifest-file", tmpdir], "regular file")
+
+    def test_cli_rejects_missing_or_invalid_assets(self) -> None:
+        helper = load_helper()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            path, _, manifest = self.write_fixture(root)
+            args = ["--manifest-file", str(path)]
+            asset = root / "privacy/assets/taxonomy.yaml"
+            asset.write_bytes(b"\xff")
+            self.assert_expected_skip(helper, args, "utf-8")
+            asset.unlink()
+            self.assert_expected_skip(helper, args, "taxonomy.yaml")
+            manifest["taxonomy"] = {"id": "taxonomy"}
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            self.assert_expected_skip(helper, args, "taxonomy: manifest asset missing url")
+
+    def test_cli_rejects_bad_policy(self) -> None:
+        helper = load_helper()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "policy.yaml"
+            args = ["--policy", str(path), "--manifest-file", tmpdir]
+            self.assert_expected_skip(helper, args, "policy.yaml")
+            path.write_text("channels: [", encoding="utf-8")
+            self.assert_expected_skip(helper, args, "policy.yaml")
+            path.write_text("knowledge_manifest: [1]", encoding="utf-8")
+            self.assert_expected_skip(helper, args, "must be an object")
+            for suffix in (".json", ".yaml"):
+                with self.subTest(suffix=suffix):
+                    policy = path.with_suffix(suffix)
+                    policy.write_bytes(b"[" * 100000)
+                    self.assert_expected_skip(helper, ["--policy", str(policy)], "recursion")
+
+    def test_cli_skips_interrupted_http_body(self) -> None:
+        helper = load_helper()
+        for error in (ConnectionResetError("reset"), http.client.IncompleteRead(b"x")):
+            with (
+                self.subTest(error=error),
+                patch.object(helper.urllib.request, "urlopen") as open_url,
+            ):
+                response = open_url.return_value.__enter__.return_value
+                response.status = 200
+                response.headers = {}
+                response.read.side_effect = error
+                self.assert_expected_skip(
+                    helper, ["--manifest-url", "https://example.org/m"], str(error)
+                )
+
+    def test_unexpected_error_returns_one_with_skipped_packet(self) -> None:
+        helper = load_helper()
+        for args in ([], ["--strict"]):
+            with self.subTest(args=args):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with (
+                    patch.object(helper, "build_packet", side_effect=RuntimeError("boom")),
+                    redirect_stdout(stdout),
+                    redirect_stderr(stderr),
+                ):
+                    exit_code = helper.main(args)
+                self.assertEqual(exit_code, 1)
+                packet = json.loads(stdout.getvalue())
+                self.assertEqual(packet["status"], "skipped")
+                self.assertIs(packet["continue_live_legal_research"], True)
+                self.assertIsNone(packet["injection_packet"])
+                self.assertIn("RuntimeError: boom", stderr.getvalue())
 
     def test_cli_returns_zero_for_fail_open_skip(self) -> None:
         helper = load_helper()
