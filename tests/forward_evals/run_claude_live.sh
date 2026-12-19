@@ -347,11 +347,17 @@ if rc != 0:
     report_error_details(result_event, last_error_event)
     print(f"[eval-runner] claude exited {rc}; masked trace kept", file=sys.stderr)
     sys.exit(rc)
+result_failed = (
+    result_event is None
+    or result_event.get("is_error")
+    or result_event.get("subtype", "success") != "success"
+)
+if result_failed:
+    report_error_details(result_event, last_error_event)
 if require_mcp == "1" and (not servers or any(s.get("status") != "connected" for s in servers)):
     print("[eval-runner] MCP server not connected; refusing to score a tool-less run", file=sys.stderr)
     sys.exit(1)
-if result_event is None or result_event.get("is_error") or result_event.get("subtype", "success") != "success":
-    report_error_details(result_event, last_error_event)
+if result_failed:
     print("[eval-runner] no successful result event", file=sys.stderr)
     sys.exit(1)
 

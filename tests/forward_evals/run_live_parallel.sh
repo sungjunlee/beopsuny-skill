@@ -126,7 +126,7 @@ def request_abort(message):
     with abort_lock:
         if abort_state['message'] is None:
             abort_state['message'] = message
-    stop_event.set()
+        stop_event.set()
 
 def current_abort_message():
     with abort_lock:
@@ -189,9 +189,10 @@ try:
                 except StopIteration:
                     exhausted[0] = True
                     break
-                if stop_event.is_set():
-                    break
-                pending[pool.submit(run, prompt)] = prompt
+                with abort_lock:
+                    if stop_event.is_set():
+                        break
+                    pending[pool.submit(run, prompt)] = prompt
 
         submit_more()
         while pending and not stop_event.is_set():
