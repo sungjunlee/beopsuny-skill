@@ -99,9 +99,12 @@ def build_packet(args: argparse.Namespace) -> dict[str, Any]:
     if channel == "canary" and not args.allow_canary:
         raise IngestError("canary channel requires --allow-canary")
 
-    manifest_source = (
-        args.manifest_file or args.manifest_url or channel_policy.get("url")
-    )
+    if args.manifest_file is not None:
+        manifest_source = args.manifest_file
+    elif args.manifest_url is not None:
+        manifest_source = args.manifest_url
+    else:
+        manifest_source = channel_policy.get("url")
     if not manifest_source:
         raise IngestError("manifest source missing")
     knowledge_root = (
@@ -235,8 +238,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--policy", default=str(DEFAULT_POLICY))
     parser.add_argument("--channel", default=None)
-    parser.add_argument("--manifest-url", default=None)
-    parser.add_argument("--manifest-file", default=None)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--manifest-url")
+    source.add_argument("--manifest-file")
     parser.add_argument("--knowledge-root", default=None)
     parser.add_argument("--allow-canary", action="store_true")
     parser.add_argument("--max-asset-chars", type=int, default=DEFAULT_MAX_ASSET_CHARS)
