@@ -21,6 +21,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
@@ -426,6 +427,30 @@ class LocalMirrorAxisTest(unittest.TestCase):
             ["git", *args], capture_output=True, text=True, check=True
         )
         return result.stdout.strip()
+
+    def test_exact_head_wins_over_refs_ending_in_head(self) -> None:
+        sha = "a" * 40
+        exact = f"{sha}\tHEAD"
+        other = "b" * 40 + "\trefs/remotes/origin/HEAD"
+        (self.data / "mirror").mkdir()
+        for remote in (f"{exact}\n{other}", f"{other}\n{exact}"):
+            results = [(0, sha), (0, "date"), (0, remote)]
+            with self.subTest(remote=remote), mock.patch.object(health, "run_git", side_effect=results):
+                self.assertEqual("OK", health.check_mirror("mirror")["status"])
+
+    def test_malformed_remote_head_fails(self) -> None:
+        sha = "a" * 40
+        (self.data / "mirror").mkdir()
+        for remote in (
+            "bad\tHEAD", sha, sha + "\tother",
+            f"{sha}\trefs/remotes/origin/HEAD\n{sha}\trefs/heads/feature/HEAD",
+            f"{sha}\tHEAD\n{sha}\tHEAD",
+        ):
+            results = [(0, sha), (0, "date"), (0, remote)]
+            with self.subTest(remote=remote), mock.patch.object(health, "run_git", side_effect=results):
+                result = health.check_mirror("mirror")
+                self.assertEqual("FAIL", result["status"])
+                self.assertIn("ls-remote HEAD 응답 형식 오류", result["detail"])
 
     def init_repo(self, path: Path) -> None:
         path.mkdir(parents=True)

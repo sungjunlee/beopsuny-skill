@@ -38,6 +38,8 @@ class TempRepo:
         proc = subprocess.run(
             ["git", "-C", str(self.path), *args],
             capture_output=True,
+            env=gate._git_env(),
+            timeout=30,
             text=True,
             check=False,
         )
@@ -57,7 +59,7 @@ class TempRepo:
         return self.git("rev-parse", "HEAD").strip()
 
 
-class ChangelogRenameGateTest(unittest.TestCase):
+class ChangelogGateTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = TempRepo(Path(self.tmp.name))
@@ -90,6 +92,67 @@ class ChangelogRenameGateTest(unittest.TestCase):
         finally:
             gate.ROOT = original
         return code, stdout.getvalue()
+
+    def test_paths_round_trip_and_only_exact_changelog_counts(self) -> None:
+        self.repo.write("note", "base")
+        base = self.repo.commit_all("initial")
+        for path in ("skills/한글.md", "skills/a\nb.md", "skills/a\r\nb.md"):
+            with self.subTest(path=path):
+                self.repo.write(path, "protected")
+                base_next = self.repo.commit_all("add protected file")
+                paths = self._paths_from(base)
+                self.assertEqual([path], paths)
+                self.assertTrue(gate.touches_contract_surface(paths))
+                base = base_next
+
+        names = [" CHANGELOG.md", "CHANGELOG.md ", " skills/file.md "]
+        for name in names:
+            self.repo.write(name, "unprotected")
+        self.repo.commit_all("preserve spaces")
+        paths = self._paths_from(base)
+        self.assertCountEqual(names, paths)
+        self.assertNotIn(gate.CHANGELOG_PATH, paths)
+        self.assertFalse(gate.touches_contract_surface(paths))
+
+    def test_invalid_base_never_invokes_git(self) -> None:
+        with mock.patch("subprocess.run") as run:
+            for read in (gate.changed_paths, gate.commit_messages):
+                for sha in ("", "--help", "a" * 39, "a" * 41, "A" * 40, "g" * 40, "a" * 40 + "\n"):
+                    with self.subTest(read=read.__name__, sha=sha), self.assertRaises(SystemExit):
+                        read(sha)
+            run.assert_not_called()
+
+    def test_git_execution_errors_exit_cleanly(self) -> None:
+        for error, message in (
+            (subprocess.TimeoutExpired("git diff", 30), "git diff 시간 초과 .*30초"),
+            (FileNotFoundError(), "git 실행 파일"),
+        ):
+            with self.subTest(error=error), mock.patch("subprocess.run", side_effect=error):
+                with self.assertRaisesRegex(SystemExit, message):
+                    gate._git("diff")
+
+    def test_git_environment_is_isolated(self) -> None:
+        decoys = dict.fromkeys((
+            "GIT_DIR", "GIT_WORK_TREE", "Git_Index_File",
+            "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+            "GIT_NO_REPLACE_OBJECTS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+            "GIT_NAMESPACE",
+        ), "other")
+        with mock.patch.dict(os.environ, decoys):
+            env = gate._git_env()
+            self.assertTrue(decoys.keys().isdisjoint(env))
+            self.assertEqual("other", os.environ["GIT_DIR"])
+            self.assertEqual("C", env["LC_ALL"])
+            self.assertEqual("0", env["GIT_TERMINAL_PROMPT"])
+            with mock.patch("subprocess.run") as run:
+                run.return_value.returncode = 0
+                run.return_value.stdout = b""
+                gate.changed_paths("a" * 40)
+                gate.commit_messages("a" * 40)
+                self.assertEqual(2, run.call_count)
+                for call in run.call_args_list:
+                    self.assertEqual(env, call.kwargs["env"])
+                    self.assertGreater(call.kwargs["timeout"], 0)
 
     def test_move_out_of_contract_surface_fails_without_changelog_or_exemption(self) -> None:
         self.repo.write("skills/example.md", "contract surface\n")
