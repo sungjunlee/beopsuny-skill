@@ -420,7 +420,7 @@ class KnowledgeManifestIOTests(unittest.TestCase):
                 "a\nb\nc",
             )
 
-    def test_bom_counts_toward_limit_and_only_leading_bom_is_removed(self):
+    def test_bom_is_preserved_and_counts_toward_limit(self):
         text = "한\r\n글\r\ufeff"
         body = text.encode("utf-8-sig")
         limit = len(body)
@@ -429,12 +429,12 @@ class KnowledgeManifestIOTests(unittest.TestCase):
             path.write_bytes(body)
             self.assertEqual(
                 self.helper.read_text_source(str(path), max_bytes=limit),
-                "한\n글\n\ufeff",
+                "\ufeff한\n글\n\ufeff",
             )
             with self.assertRaisesRegex(ValueError, "maximum size"):
                 self.helper.read_text_source(str(path), max_bytes=limit - 1)
         remote, _ = self.fetch_with_headers({}, body, max_bytes=limit)
-        self.assertEqual(remote, text)
+        self.assertEqual(remote, "\ufeff" + text)
         with self.assertRaisesRegex(ValueError, "maximum size"):
             self.fetch_with_headers({}, body, max_bytes=limit - 1)
 

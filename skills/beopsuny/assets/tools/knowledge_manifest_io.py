@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import math
 import os
 import re
 import stat
@@ -197,7 +198,7 @@ def _read_bounded_local(path: Path, max_bytes: int, source: str) -> bytes:
 
 
 def _local_text_source(path: Path, max_bytes: int, source: str) -> str:
-    text = _read_bounded_local(path, max_bytes, source).decode("utf-8-sig")
+    text = _read_bounded_local(path, max_bytes, source).decode("utf-8")
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
@@ -272,18 +273,29 @@ def _reject_constant(token: str) -> None:
     raise ValueError(f"invalid JSON constant: {token}")
 
 
+def _finite_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite JSON number: {token}")
+    return value
+
+
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError(f"duplicate JSON key: {key!r}")
+            label = repr(key)
+            if len(label) > 120:
+                label = label[:117] + "..."
+            raise ValueError(f"duplicate JSON key: {label}")
         result[key] = value
     return result
 
 
 def loads_strict_json(raw_text: str) -> Any:
     return json.loads(
-        raw_text,
+        raw_text.removeprefix("\ufeff"),
+        parse_float=_finite_float,
         parse_constant=_reject_constant,
         object_pairs_hook=_unique_object,
     )
@@ -377,9 +389,7 @@ def read_text_source(
                 status = getattr(response, "status", 200)
                 if status != 200:
                     raise IngestError(f"HTTP {status} for {source}")
-                return _read_bounded_response(response, limit, source).decode(
-                    "utf-8-sig"
-                )
+                return _read_bounded_response(response, limit, source).decode("utf-8")
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
             raise IngestError(f"failed to fetch {source}: {exc}") from exc
     return _local_text_source(Path(source), limit, source)
