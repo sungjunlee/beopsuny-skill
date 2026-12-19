@@ -232,6 +232,113 @@ class KnowledgeManifestIngestTests(unittest.TestCase):
             exit_code = helper.main(args)
         return exit_code, json.loads(output.getvalue()), reads
 
+    def test_invalid_manifest_json_fails_before_asset_reads(self) -> None:
+        helper = load_helper()
+        cases = [
+            ('{"extra": [1e999]}', "non-finite JSON number: 1e999"),
+            ('{"extra": [-1e999]}', "non-finite JSON number: -1e999"),
+            ('{"extra": [NaN]}', "invalid JSON constant: NaN"),
+            ('{"extra": [Infinity]}', "invalid JSON constant: Infinity"),
+            ('{"extra": [-Infinity]}', "invalid JSON constant: -Infinity"),
+            (
+                '{"channel": null, "channel": "stable"}',
+                "duplicate JSON key: 'channel'",
+            ),
+            (
+                r'{"assets": [{"url": "a", "u\u0072l": "b"}]}',
+                "duplicate JSON key: 'url'",
+            ),
+        ]
+        args = helper.parse_args(["--manifest-file", "manifest.json"])
+        for raw, reason in cases:
+            with self.subTest(raw=raw), patch.object(
+                helper, "read_text_source", return_value=raw
+            ) as read:
+                with self.assertRaises(ValueError) as error:
+                    helper.build_packet(args)
+                self.assertEqual(str(error.exception), reason)
+                read.assert_called_once_with("manifest.json", knowledge_root=None)
+
+    def test_bom_manifest_matches_valid_packet(self) -> None:
+        helper = load_helper()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            path, _, _ = self.write_fixture(
+                root,
+                manifest_overrides={"extra": [{"value": "NaN"}, {"value": 1.25}]},
+            )
+            args = helper.parse_args(["--manifest-file", str(path)])
+            expected = helper.build_packet(args)
+            self.assertEqual(expected["status"], "ready")
+            path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+            self.assertEqual(helper.build_packet(args), expected)
+
+            remote = helper.parse_args(
+                ["--manifest-url", "https://example.org/stable.json"]
+            )
+            with patch.object(
+                helper.urllib.request, "urlopen", return_value=io.BytesIO(path.read_bytes())
+            ):
+                self.assertEqual(helper.build_packet(remote), expected)
+
+    def test_strict_json_strips_only_one_leading_bom(self) -> None:
+        helper = load_helper()
+        self.assertEqual(helper.loads_strict_json('\ufeff"\ufeff"'), "\ufeff")
+        with self.assertRaises(ValueError):
+            helper.loads_strict_json("\ufeff\ufeff{}")
+
+    def test_duplicate_key_error_limits_repr(self) -> None:
+        helper = load_helper()
+        key = "x" * 200
+        with self.assertRaises(ValueError) as error:
+            helper.loads_strict_json(f'{{"{key}": 1, "{key}": 2}}')
+        self.assertEqual(str(error.exception), "duplicate JSON key: '" + "x" * 116 + "...")
+
+    def test_strict_asset_checksum_includes_bom(self) -> None:
+        helper = load_helper()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            path, _, manifest = self.write_fixture(root)
+            asset = root / "privacy/assets/taxonomy.yaml"
+            original = asset.read_bytes()
+            asset.write_bytes(b"\xef\xbb\xbf" + original)
+            args = ["--manifest-file", str(path), "--strict"]
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(helper.main(args), 1)
+            self.assertIn("taxonomy: sha256 mismatch", json.loads(output.getvalue())["reason"])
+
+            taxonomy = manifest["taxonomy"]
+            assert isinstance(taxonomy, dict)
+            taxonomy["sha256"] = hashlib.sha256(asset.read_bytes()).hexdigest()
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(helper.main(args), 0)
+            self.assertEqual(json.loads(output.getvalue())["status"], "ready")
+
+    def test_bom_yaml_policy(self) -> None:
+        helper = load_helper()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            policy = Path(tmpdir) / "policy.yaml"
+            policy.write_bytes(b"\xef\xbb\xbf" + POLICY_PATH.read_bytes())
+            self.assertEqual(helper.load_yaml(policy), helper.load_yaml(POLICY_PATH))
+
+    def test_json_policy_uses_strict_parser(self) -> None:
+        helper = load_helper()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            manifest, _, _ = self.write_fixture(root)
+            policy = root / "policy.json"
+            args = helper.parse_args(
+                ["--policy", str(policy), "--manifest-file", str(manifest)]
+            )
+            policy.write_text(json.dumps(helper.load_yaml(POLICY_PATH)), encoding="utf-8-sig")
+            self.assertEqual(helper.build_packet(args)["status"], "ready")
+            policy.write_text('{"channels": {"stable": {}, "stable": {}}}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "duplicate JSON key: 'stable'"):
+                helper.build_packet(args)
+
     def test_temp_manifest_validates_assets_and_builds_packet(self) -> None:
         helper = load_helper()
         with tempfile.TemporaryDirectory() as tmpdir:

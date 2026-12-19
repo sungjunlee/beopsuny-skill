@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""YAML and text-source loading for knowledge manifest ingest."""
+"""JSON, YAML, and text-source loading for knowledge manifest ingest."""
 
 from __future__ import annotations
 
 import importlib.util
 import io
+import json
+import math
 import os
 import re
 import stat
@@ -267,6 +269,38 @@ def _allows_credentials(source: str) -> bool:
         return False
 
 
+def _reject_constant(token: str) -> None:
+    raise ValueError(f"invalid JSON constant: {token}")
+
+
+def _finite_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite JSON number: {token}")
+    return value
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            label = repr(key)
+            if len(label) > 120:
+                label = label[:117] + "..."
+            raise ValueError(f"duplicate JSON key: {label}")
+        result[key] = value
+    return result
+
+
+def loads_strict_json(raw_text: str) -> Any:
+    return json.loads(
+        raw_text.removeprefix("\ufeff"),
+        parse_float=_finite_float,
+        parse_constant=_reject_constant,
+        object_pairs_hook=_unique_object,
+    )
+
+
 def load_yaml(path: Path) -> Any:
     try:
         import yaml  # type: ignore[import-not-found]
@@ -274,7 +308,7 @@ def load_yaml(path: Path) -> Any:
         raise IngestError(
             "PyYAML is required to read knowledge manifest policy"
         ) from exc
-    with path.open(encoding="utf-8") as handle:
+    with path.open(encoding="utf-8-sig") as handle:
         return yaml.safe_load(handle)
 
 
@@ -355,9 +389,7 @@ def read_text_source(
                 status = getattr(response, "status", 200)
                 if status != 200:
                     raise IngestError(f"HTTP {status} for {source}")
-                return _read_bounded_response(response, limit, source).decode(
-                    "utf-8"
-                )
+                return _read_bounded_response(response, limit, source).decode("utf-8")
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
             raise IngestError(f"failed to fetch {source}: {exc}") from exc
     return _local_text_source(Path(source), limit, source)

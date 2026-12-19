@@ -420,6 +420,34 @@ class KnowledgeManifestIOTests(unittest.TestCase):
                 "a\nb\nc",
             )
 
+    def test_bom_is_preserved_and_counts_toward_limit(self):
+        text = "한\r\n글\r\ufeff"
+        body = text.encode("utf-8-sig")
+        limit = len(body)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "source.yaml"
+            path.write_bytes(body)
+            self.assertEqual(
+                self.helper.read_text_source(str(path), max_bytes=limit),
+                "\ufeff한\n글\n\ufeff",
+            )
+            with self.assertRaisesRegex(ValueError, "maximum size"):
+                self.helper.read_text_source(str(path), max_bytes=limit - 1)
+        remote, _ = self.fetch_with_headers({}, body, max_bytes=limit)
+        self.assertEqual(remote, "\ufeff" + text)
+        with self.assertRaisesRegex(ValueError, "maximum size"):
+            self.fetch_with_headers({}, body, max_bytes=limit - 1)
+
+    def test_invalid_utf8_after_bom_rejected(self):
+        body = b"\xef\xbb\xbf\xff"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "source.yaml"
+            path.write_bytes(body)
+            with self.assertRaises(UnicodeDecodeError):
+                self.helper.read_text_source(str(path))
+        with self.assertRaises(UnicodeDecodeError):
+            self.fetch_with_headers({}, body)
+
     def test_invalid_utf8_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "source.yaml"
