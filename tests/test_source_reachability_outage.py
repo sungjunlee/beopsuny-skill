@@ -21,6 +21,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
@@ -426,6 +427,14 @@ class LocalMirrorAxisTest(unittest.TestCase):
             ["git", *args], capture_output=True, text=True, check=True
         )
         return result.stdout.strip()
+
+    def test_malformed_remote_head_fails(self) -> None:
+        sha = "a" * 40
+        (self.data / "mirror").mkdir()
+        for remote in ("bad\tHEAD", sha, sha + "\tother", (sha + "\tHEAD\n") * 2):
+            results = [(0, sha), (0, "date"), (0, remote)]
+            with self.subTest(remote=remote), mock.patch.object(health, "run_git", side_effect=results):
+                self.assertEqual("FAIL", health.check_mirror("mirror")["status"])
 
     def init_repo(self, path: Path) -> None:
         path.mkdir(parents=True)

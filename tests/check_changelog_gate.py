@@ -23,6 +23,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from git_env import _git_env
+
 ROOT = Path(__file__).resolve().parents[1]
 
 # 단일 소스: 계약 표면 경로 집합. tests/는 이 레포의 검증 계층이라 포함한다.
@@ -40,13 +42,24 @@ NO_CHANGELOG_MARKER = "no-changelog:"
 MARKER_RE = re.compile(r"^\s*(?:[-*>]\s*)*no-changelog:\s*(?P<reason>\S.*?)\s*$")
 
 
-def _git(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
+def _validate_base_sha(base_sha: str) -> None:
+    if not isinstance(base_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", base_sha):
+        raise SystemExit("pull_request.base.sha 형식 오류: 소문자 16진수 40자 필요")
+
+
+def _git(*args: str) -> str:
+    # text=True의 개행 변환이 파일명 안의 CR, CRLF를 바꾸지 않도록 직접 디코딩한다.
+    proc = subprocess.run(
         ["git", "-C", str(ROOT), *args],
         capture_output=True,
-        text=True,
+        env=_git_env(),
+        timeout=30,
         check=False,
     )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).decode("utf-8", errors="replace").strip()
+        raise SystemExit(f"git {' '.join(args)} 실패: {detail}")
+    return proc.stdout.decode("utf-8", errors="surrogateescape")
 
 
 def changed_paths(base_sha: str) -> list[str]:
@@ -55,13 +68,12 @@ def changed_paths(base_sha: str) -> list[str]:
     rename의 기본 name-only 결과는 목적지만이라, 보호 경로 밖으로 옮긴 파일이
     계약 표면에서 빠진다. ``--no-renames``로 삭제·추가 양쪽 경로를 받는다 (#370).
     """
-    proc = _git("diff", "--name-only", "--no-renames", f"{base_sha}...HEAD")
-    if proc.returncode != 0:
-        raise SystemExit(
-            "git diff --name-only --no-renames "
-            f"{base_sha}...HEAD 실패: {proc.stderr.strip() or proc.stdout.strip()}"
-        )
-    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    _validate_base_sha(base_sha)
+    output = _git(
+        "-c", "core.quotepath=false", "diff", "--name-only", "-z",
+        "--no-renames", "--no-ext-diff", "--no-textconv", f"{base_sha}...HEAD",
+    )
+    return [path for path in output.split("\0") if path]
 
 
 def touches_contract_surface(paths: list[str]) -> bool:
@@ -74,12 +86,9 @@ def touches_contract_surface(paths: list[str]) -> bool:
 
 
 def commit_messages(base_sha: str) -> list[str]:
-    proc = _git("log", "--format=%B", f"{base_sha}..HEAD")
-    if proc.returncode != 0:
-        raise SystemExit(
-            f"git log {base_sha}..HEAD 실패: {proc.stderr.strip() or proc.stdout.strip()}"
-        )
-    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    _validate_base_sha(base_sha)
+    output = _git("log", "--format=%B", f"{base_sha}..HEAD")
+    return [line.strip() for line in output.splitlines() if line.strip()]
 
 
 def exempted(sources: list[str]) -> bool:
@@ -104,7 +113,7 @@ def main() -> int:
         event = json.load(handle)
     pull_request = event.get("pull_request") or {}
     base_sha = (pull_request.get("base") or {}).get("sha")
-    if not base_sha:
+    if base_sha is None:
         print("SKIP: pull_request.base.sha가 없다")
         return 0
 

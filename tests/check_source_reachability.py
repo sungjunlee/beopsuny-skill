@@ -47,6 +47,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -56,6 +57,8 @@ import urllib.request
 from datetime import date
 from pathlib import Path
 from typing import Any
+
+from git_env import _git_env
 
 
 SOURCE_FAMILIES = ("legalize-kr", "precedent-kr", "admrule-kr", "ordinance-kr")
@@ -116,12 +119,14 @@ def run_git(repo: Path, *args: str) -> tuple[int, str]:
             ["git", "-C", str(repo), *args],
             capture_output=True,
             text=True,
+            env=_git_env(),
             timeout=GIT_TIMEOUT,
         )
     except subprocess.TimeoutExpired:
         return 1, f"timeout after {GIT_TIMEOUT}s"
-    out = (result.stdout or result.stderr or "").strip()
-    return result.returncode, out
+    if result.returncode != 0:
+        return result.returncode, (result.stderr or result.stdout).strip()
+    return 0, result.stdout.removesuffix("\n")
 
 
 def check_mirror(family: str) -> dict[str, Any]:
@@ -155,7 +160,10 @@ def check_mirror(family: str) -> dict[str, Any]:
             "detail": f"ls-remote 실패 (원격 도달 불가): {remote or 'empty'}",
         }
 
-    remote_head = remote.split()[0]
+    match = re.fullmatch(r"([0-9a-f]{40})\tHEAD", remote)
+    if not match:
+        return {"status": "FAIL", "axis": axis, "detail": "ls-remote HEAD 응답 형식 오류"}
+    remote_head = match.group(1)
     if remote_head == head:
         return {
             "status": "OK",
