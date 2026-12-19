@@ -83,9 +83,11 @@ def build_packet(args: argparse.Namespace) -> dict[str, Any]:
     knowledge_root = (
         Path(args.knowledge_root).resolve() if args.knowledge_root else None
     )
-    manifest = loads_strict_json(
-        read_text_source(str(manifest_source), knowledge_root=knowledge_root)
-    )
+    try:
+        manifest_text = read_text_source(str(manifest_source), knowledge_root=knowledge_root)
+    except FileNotFoundError as exc:
+        raise IngestError(str(exc)) from exc
+    manifest = loads_strict_json(manifest_text)
     manifest_channel = manifest.get("channel")
     if not isinstance(manifest_channel, str) or manifest_channel not in channels:
         raise IngestError(f"unknown manifest channel {manifest_channel!r}")
@@ -225,9 +227,13 @@ def main(argv: list[str] | None = None) -> int:
             if args.strict and packet["status"] in {"skipped", "partial"}
             else 0
         )
-    except Exception as exc:  # noqa: BLE001 - fail-open boundary is the contract.
+    except IngestError as exc:
         packet = skipped_packet(str(exc), max_asset_chars=args.max_asset_chars)
         exit_code = 1 if args.strict else 0
+    except Exception as exc:  # noqa: BLE001 - preserve the packet on unexpected failures.
+        packet = skipped_packet(str(exc), max_asset_chars=args.max_asset_chars)
+        print(f"Unexpected ingest error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        exit_code = 1
     print(json.dumps(packet, ensure_ascii=False, indent=2, sort_keys=True))
     return exit_code
 

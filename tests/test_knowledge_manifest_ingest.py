@@ -12,7 +12,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 
@@ -1252,6 +1252,24 @@ class KnowledgeManifestIngestTests(unittest.TestCase):
             self.assertTrue(packet["continue_live_legal_research"])
             self.assertIsNone(packet["injection_packet"])
             self.assertEqual(packet["delivery"]["status"], "failed_before_delivery")
+
+    def test_unexpected_error_returns_one_with_skipped_packet(self) -> None:
+        helper = load_helper()
+        for args in ([], ["--strict"]):
+            with self.subTest(args=args):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with (
+                    patch.object(helper, "build_packet", side_effect=RuntimeError("boom")),
+                    redirect_stdout(stdout),
+                    redirect_stderr(stderr),
+                ):
+                    exit_code = helper.main(args)
+                self.assertEqual(exit_code, 1)
+                packet = json.loads(stdout.getvalue())
+                self.assertEqual(packet["status"], "skipped")
+                self.assertIs(packet["continue_live_legal_research"], True)
+                self.assertIsNone(packet["injection_packet"])
+                self.assertIn("RuntimeError: boom", stderr.getvalue())
 
     def test_cli_returns_zero_for_fail_open_skip(self) -> None:
         helper = load_helper()
