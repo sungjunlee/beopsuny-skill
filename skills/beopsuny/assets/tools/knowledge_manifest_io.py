@@ -311,7 +311,7 @@ def load_yaml(path: Path) -> Any:
     try:
         with path.open(encoding="utf-8-sig") as handle:
             return yaml.safe_load(handle)
-    except (OSError, ValueError, yaml.YAMLError) as exc:
+    except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
         raise IngestError(str(exc)) from exc
 
 

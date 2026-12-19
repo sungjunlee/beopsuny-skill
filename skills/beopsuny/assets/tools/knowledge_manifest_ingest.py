@@ -78,7 +78,7 @@ def _read_json_object(source: str, knowledge_root: Path | None = None) -> dict[s
     text = _read_source(source, knowledge_root)
     try:
         return _mapping(loads_strict_json(text), source)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise IngestError(str(exc)) from exc
 
 

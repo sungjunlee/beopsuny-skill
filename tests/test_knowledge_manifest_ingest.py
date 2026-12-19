@@ -1276,6 +1276,7 @@ class KnowledgeManifestIngestTests(unittest.TestCase):
             args = ["--manifest-file", str(path)]
             for data, reason in (
                 (b"{", "Expecting"),
+                (b"[" * 100000, "recursion"),
                 (b'{"a":1,"a":2}', "duplicate JSON key"),
                 (b"NaN", "invalid JSON constant"),
                 (b"1e999", "non-finite JSON number"),
@@ -1314,6 +1315,11 @@ class KnowledgeManifestIngestTests(unittest.TestCase):
             self.assert_expected_skip(helper, args, "policy.yaml")
             path.write_text("knowledge_manifest: [1]", encoding="utf-8")
             self.assert_expected_skip(helper, args, "must be an object")
+            for suffix in (".json", ".yaml"):
+                with self.subTest(suffix=suffix):
+                    policy = path.with_suffix(suffix)
+                    policy.write_bytes(b"[" * 100000)
+                    self.assert_expected_skip(helper, ["--policy", str(policy)], "recursion")
 
     def test_cli_skips_interrupted_http_body(self) -> None:
         helper = load_helper()
