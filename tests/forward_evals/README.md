@@ -58,12 +58,13 @@ PYTHONPATH=.test-deps python3 tests/forward_eval_harness.py --mode command \
 
 ### O4 세트 라이브 실행 (`run_claude_live.sh`)
 
-O4 provenance 세트는 라이브 러너 `run_claude_live.sh`와 함께 command 모드로 돌린다. 러너가 읽는 입력과 선택 환경변수의 상세는 [`run_claude_live.sh`](run_claude_live.sh) 헤더(5–26행)를 본다. 러너는 harness가 넘기는 `BEOPSUNY_EVAL_*` 환경변수를 읽어 `claude -p`를 호출하고, `o4-05`이거나 `BEOPSUNY_EVAL_EMPTY_DATA_ROOT=1`이면 `BEOPSUNY_DATA_ROOT`를 빈 임시 디렉토리로 설정해 로컬 미러가 없는 환경을 시뮬레이션한다(기본 경로의 o4-05 전제 문구는 과거 evidence와 비교되도록 그대로 둔다). 기본 도구 경로를 평가할 때는 다음을 넘긴다. 지정하지 않으면 MCP 없음·기존 도구 목록·trace 없음으로 동작한다.
+O4 provenance 세트는 라이브 러너 `run_claude_live.sh`와 함께 command 모드로 돌린다. 러너가 읽는 입력과 선택 환경변수의 상세는 [`run_claude_live.sh`](run_claude_live.sh) 헤더(5–27행)를 본다. 러너는 harness가 넘기는 `BEOPSUNY_EVAL_*` 환경변수를 읽어 `claude -p`를 호출하고, `o4-05`이거나 `BEOPSUNY_EVAL_EMPTY_DATA_ROOT=1`이면 `BEOPSUNY_DATA_ROOT`를 빈 임시 디렉토리로 설정해 로컬 미러가 없는 환경을 시뮬레이션한다(기본 경로의 o4-05 전제 문구는 과거 evidence와 비교되도록 그대로 둔다). 기본 도구 경로를 평가할 때는 다음을 넘긴다. 지정하지 않으면 MCP 없음·기존 도구 목록·trace 없음으로 동작한다.
 
 - `BEOPSUNY_EVAL_MCP_CONFIG`: MCP 설정 파일의 **절대 경로**(inline JSON·상대 경로 거부, 값은 출력하지 않음). 비밀값은 파일 안에서 `${LAW_OC}`처럼 참조하고 호출 환경에 export한다(MCP 설정을 쓰면 `LAW_OC`가 필수, 키 없는 원격 서버면 `BEOPSUNY_EVAL_NO_SECRET=1`). trace 모드는 `--no-session-persistence`로 CLI transcript를 디스크에 남기지 않는다. Git Bash에서는 경로를 `/c/...` 형태로 넘긴다. 지정하면 trace가 켜지고 `mcp__<서버>` 도구가 자동 허용되며, 서버가 모두 연결되지 않거나 도구 경로 호출이 거부되면 실행 오류로 끝난다(도구 없는 실행이 점수로 남지 않게).
 - `BEOPSUNY_EVAL_EXTRA_ALLOWED_TOOLS`: 추가 허용 도구(예: `Bash(legalize:*),Bash(uvx:*)`).
 - `BEOPSUNY_EVAL_TRACE=1`: 도구 호출(stream-json)을 `BEOPSUNY_EVAL_TRACE_DIR`(절대 경로, 기본 `tests/forward_evals/runs/traces/`, gitignore)에 `{prompt_id}.trace.jsonl`로 남긴다. 스트림은 디스크에 쓰기 전에 줄 단위로 마스킹하므로 실패·강제 종료된 실행도 마스킹된 trace만 남는다(끝이 잘린 줄은 `[truncated]`로 대체). `OC=`·`OC%3D`·`"oc":` 값과 `$LAW_OC`는 trace·답변·stderr에서 마스킹한다(`LAW_OC`를 export해야 다른 형태도 가려지며, 6자 미만 값은 원문 치환을 하지 않는다). trace에는 모델이 읽은 파일·응답 내용이 들어갈 수 있으므로 공개 전 검토한다. MCP 도구 호출의 성공·오류 수는 stderr에 남는다. 러너는 `BEOPSUNY_EVAL_TIMEOUT`보다 30초(60초 미만이면 절반) 짧은 내부 타임아웃으로 claude를 먼저 끝낸다. 팔(arm)마다 다른 디렉토리를 지정하고, 검토 전에는 `evidence/`로 옮기지 않는다. 도구 경로 실행은 느리므로 `BEOPSUNY_EVAL_TIMEOUT`을 늘린다.
 - `BEOPSUNY_EVAL_CLAUDE_BIN`: claude 실행 파일 대체(러너 테스트용 가짜). PATH 순서에 기대지 않는다 — Windows 프로세스 조회는 셸과 다르게 실제 CLI를 찾을 수 있다.
+- `BEOPSUNY_EVAL_MAX_TURNS`: 양의 정수로 설정하면 claude 호출에 `--max-turns`로 전달한다(0·음수·비정수는 실행 전 거부). 미설정이면 CLI 기본값을 유지한다.
 - `BEOPSUNY_EVAL_RUNTIME_ROOT`: 평가할 runtime 스냅샷 경로. harness가 `SKILL.md`와 `source_references`를 이 경로에서 읽고 도구·설정은 현재 저장소 것을 쓴다(기본 저장소 루트). harness의 `--runtime-root` 플래그가 같은 환경변수를 설정하며, `run_live_parallel.sh`도 paired 비교용으로 이 변수를 안내한다.
 - `BEOPSUNY_EVAL_TIMEOUT`: command 실행 타임아웃(초), 기본 `300`. harness가 prompt별 명령에 적용하고, 러너는 trace 모드에서 같은 값으로 그보다 30초(60초 미만이면 절반) 짧은 내부 타임아웃을 계산한다.
 - `BEOPSUNY_EVAL_WORKSPACE`: harness 내부 전용 변수. harness가 prompt별 임시 workspace 경로를 설정해 러너에 넘기며, 러너는 그 디렉토리에서 실행한다(미설정 시 `OUTPUT_FILE`의 디렉토리). 사용자가 직접 지정하는 입력이 아니다.
@@ -96,7 +97,7 @@ CONFIG=tests/forward_evals/beopsuny_o4_provenance.yaml MODEL=claude-sonnet-5 \
 ```
 
 - **목적지 소유**: 같은 `RUN_DIR`은 한 번에 한 실행만 잠근다. 겹치면 즉시 거부한다(`RUN_DIR busy`). 출력·capture·evidence는 전부 쓴 뒤에만 `current`로 공개한다. 쓰다 실패하면 이전 성공 파일은 이번 실행의 완료 결과가 아니다.
-- **병렬도**: `PAR` (기본 4). 환경·요금 한도에 맞게 조절.
+- **병렬도**: `PAR` (기본 4, 양의 정수 1–8). 8을 넘으면 `MAX_PAR=8` 경고와 함께 8로 낮추고, 적용 병렬도는 `publish.json`의 `parallelism`에 기록한다. runner가 429·rate limit·quota 오류로 실패하면 남은 prompt 제출을 멈추고 부분 결과를 완료로 공개하지 않는다.
 - **드라이 테스트**: `RUNNER=/path/to/mock.sh`로 라이브 `claude` 호출 없이 배관만 검증할 수 있다. `RUN_DIR`도 `/tmp/...`로 두면 repo `runs/`를 건드리지 않는다.
 - **알려진 함정**:
   - `claude -p --allowedTools`는 variadic이라 positional prompt를 삼킨다 → prompt는 stdin으로 전달 (`run_claude_live.sh`).

@@ -599,6 +599,195 @@ class ForwardExecutionTests(unittest.TestCase):
             self.assertEqual(summary["passed"], 0)
             self.assertIn("INCOMPLETE", result.stdout)
 
+    @staticmethod
+    def _claude_live_env(root: Path, args_file: Path) -> dict[str, str]:
+        context = root / "context.md"
+        context.write_text("synthetic context", encoding="utf-8")
+        prompt = root / "prompt.txt"
+        prompt.write_text("synthetic prompt\n", encoding="utf-8")
+        output = root / "output.txt"
+        fake = root / "fake-claude.sh"
+        fake.write_text(
+            "#!/bin/sh\n"
+            'printf "%s\\n" "$@" > "$FAKE_ARGS_FILE"\n'
+            "cat > /dev/null\n"
+            "printf 'synthetic answer\\n'\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("BEOPSUNY_EVAL_")
+        }
+        env.update(
+            BEOPSUNY_EVAL_CONTEXT_FILE=str(context),
+            BEOPSUNY_EVAL_PROMPT_FILE=str(prompt),
+            BEOPSUNY_EVAL_OUTPUT_FILE=str(output),
+            BEOPSUNY_EVAL_PROMPT_ID="fwd-12-cross-matter-scope-boundary",
+            BEOPSUNY_EVAL_CLAUDE_BIN=str(fake),
+            FAKE_ARGS_FILE=str(args_file),
+        )
+        return env
+
+    def test_run_claude_live_forwards_max_turns_only_when_set(self):
+        runner = harness.ROOT / "tests/forward_evals/run_claude_live.sh"
+        for label, extra, expected in (
+            ("unset", {}, None),
+            ("positive", {"BEOPSUNY_EVAL_MAX_TURNS": "12"}, ["--max-turns", "12"]),
+            ("leading-zeros", {"BEOPSUNY_EVAL_MAX_TURNS": "005"}, ["--max-turns", "5"]),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                args_file = root / "args.txt"
+                env = self._claude_live_env(root, args_file)
+                env.update(extra)
+                result = harness.subprocess.run(
+                    ["bash", str(runner)],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    (root / "output.txt").read_text(encoding="utf-8"),
+                    "synthetic answer\n",
+                )
+                args = args_file.read_text(encoding="utf-8").splitlines()
+                if expected is None:
+                    self.assertNotIn("--max-turns", args)
+                else:
+                    self.assertEqual(args.count("--max-turns"), 1)
+                    index = args.index("--max-turns")
+                    self.assertEqual(args[index:index + 2], expected)
+
+    def test_run_claude_live_rejects_invalid_max_turns(self):
+        runner = harness.ROOT / "tests/forward_evals/run_claude_live.sh"
+        for value in ("0", "-1", "abc", "1.5"):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                args_file = root / "args.txt"
+                env = self._claude_live_env(root, args_file)
+                env["BEOPSUNY_EVAL_MAX_TURNS"] = value
+                result = harness.subprocess.run(
+                    ["bash", str(runner)],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(
+                    "BEOPSUNY_EVAL_MAX_TURNS must be a positive integer",
+                    result.stderr,
+                )
+                self.assertFalse(args_file.exists())
+
+    def test_run_claude_live_trace_reports_masked_error_details(self):
+        runner = harness.ROOT / "tests/forward_evals/run_claude_live.sh"
+        secret = "trace-secret-credential"
+        cases = (
+            (
+                "exit0-result-error",
+                [
+                    {
+                        "type": "result",
+                        "subtype": "error_during_execution",
+                        "is_error": True,
+                        "result": f"API Error: HTTP 429 rate limit quota exceeded OC={secret}",
+                    }
+                ],
+                0,
+                "HTTP 429 rate limit",
+            ),
+            (
+                "exit1-result-success-subtype",
+                [
+                    {
+                        "type": "result",
+                        "subtype": "success",
+                        "result": f"quota exceeded; LAW_OC={secret}",
+                    }
+                ],
+                1,
+                "quota exceeded",
+            ),
+            (
+                "exit0-error-event-without-result",
+                [
+                    {
+                        "type": "error",
+                        "message": {"content": [{"type": "text", "text": f"rate limit hit for {secret}"}]},
+                    }
+                ],
+                0,
+                "rate limit hit",
+            ),
+            (
+                "exit1-result-errors-list",
+                [
+                    {
+                        "type": "result",
+                        "subtype": "error_during_execution",
+                        "is_error": True,
+                        "errors": ["HTTP 429 too many requests", f"secret={secret}"],
+                    }
+                ],
+                1,
+                "HTTP 429 too many requests",
+            ),
+        )
+        for label, events, claude_exit, expected in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                trace_dir = root / "traces"
+                context = root / "context.md"
+                context.write_text("synthetic context", encoding="utf-8")
+                prompt = root / "prompt.txt"
+                prompt.write_text("synthetic prompt\n", encoding="utf-8")
+                output = root / "output.txt"
+                fake = root / "fake-claude.py"
+                fake.write_text(
+                    f"#!{sys.executable}\n"
+                    "import json, sys\n"
+                    "sys.stdin.read()\n"
+                    f"events = {events!r}\n"
+                    "for event in events:\n"
+                    "    print(json.dumps(event), flush=True)\n"
+                    f"sys.exit({claude_exit})\n",
+                    encoding="utf-8",
+                )
+                fake.chmod(0o755)
+                env = {
+                    key: value
+                    for key, value in os.environ.items()
+                    if not key.startswith("BEOPSUNY_EVAL_")
+                }
+                env.update(
+                    BEOPSUNY_EVAL_CONTEXT_FILE=str(context),
+                    BEOPSUNY_EVAL_PROMPT_FILE=str(prompt),
+                    BEOPSUNY_EVAL_OUTPUT_FILE=str(output),
+                    BEOPSUNY_EVAL_PROMPT_ID="fwd-12-cross-matter-scope-boundary",
+                    BEOPSUNY_EVAL_CLAUDE_BIN=str(fake),
+                    BEOPSUNY_EVAL_TRACE="1",
+                    BEOPSUNY_EVAL_TRACE_DIR=str(trace_dir),
+                    LAW_OC=secret,
+                )
+                result = harness.subprocess.run(
+                    ["bash", str(runner)],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertIn("[eval-runner] error detail:", result.stderr)
+                self.assertIn(expected, result.stderr)
+                self.assertIn("REDACTED", result.stderr)
+                self.assertNotIn(secret, result.stderr)
+                self.assertFalse(output.exists())
+                trace_file = trace_dir / "fwd-12-cross-matter-scope-boundary.trace.jsonl"
+                self.assertTrue(trace_file.exists())
+                self.assertNotIn(secret, trace_file.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

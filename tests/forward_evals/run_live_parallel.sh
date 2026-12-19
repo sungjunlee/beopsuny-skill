@@ -6,10 +6,16 @@
 # slot until every file exists; only then does `current` publish them together.
 # A failed invocation does not leave the previous success as this run's result.
 # BEOPSUNY_EVAL_RUNTIME_ROOT selects a preserved runtime for paired comparison.
+# PAR must be a positive integer; values above the hard maximum MAX_PAR=8 are
+# clamped with a stderr warning. The applied parallelism is written to publish.json.
+# A quota/rate-limit runner failure stops remaining prompts and aborts publication.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$ROOT"
+# Documented hard maximum for live eval parallelism (see tests/forward_evals/README.md).
+readonly MAX_PAR=8
+export MAX_PAR
 export CONFIG="${CONFIG:-tests/forward_evals/beopsuny_guardrails.yaml}"
 export MODEL="${MODEL:-claude-sonnet-5}"
 export PAR="${PAR:-4}"
@@ -19,13 +25,57 @@ PYTHONPATH="tests:.test-deps${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
 import fcntl
 import json
 import os
+import re
 import shutil
 import shlex
 import sys
+import threading
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 import forward_eval_harness as harness
+
+max_par = int(os.environ['MAX_PAR'])
+raw_par = os.environ['PAR']
+if not re.fullmatch(r'[0-9]+', raw_par):
+    sys.stderr.write(f"PAR must be a positive integer between 1 and {max_par} (got: {raw_par!r})\n")
+    raise SystemExit(2)
+stripped_par = raw_par.lstrip('0')
+if not stripped_par:
+    sys.stderr.write(f"PAR must be a positive integer between 1 and {max_par} (got: {raw_par!r})\n")
+    raise SystemExit(2)
+if len(stripped_par) > len(str(max_par)):
+    display = (
+        stripped_par
+        if len(stripped_par) <= 32
+        else f"{stripped_par[:16]}... ({len(stripped_par)} digits)"
+    )
+    sys.stderr.write(
+        f"PAR={display} exceeds MAX_PAR={max_par}; clamping applied parallelism to {max_par}\n"
+    )
+    applied_par = max_par
+else:
+    applied_par = int(stripped_par)
+    if applied_par > max_par:
+        sys.stderr.write(
+            f"PAR={applied_par} exceeds MAX_PAR={max_par}; clamping applied parallelism to {max_par}\n"
+        )
+        applied_par = max_par
+
+QUOTA_ERROR_RE = re.compile(
+    r"(?:\b429\b|rate[\s_-]*limit|quota|usage[\s_-]*limit|too[\s_-]*many[\s_-]*requests)",
+    re.IGNORECASE,
+)
+
+def is_quota_failure(record, captured_text):
+    failed = (
+        record.get('execution_status') != 'completed'
+        or record.get('returncode') != 0
+    )
+    if not failed:
+        return False
+    haystack = f"{record.get('stderr') or ''}\n{captured_text or ''}"
+    return bool(QUOTA_ERROR_RE.search(haystack))
 
 config = harness.load_forward_eval(Path(os.environ['CONFIG']).resolve())
 run_dir = Path(os.environ['RUN_DIR']).resolve()
@@ -68,12 +118,50 @@ slot = slots / run_id
 out_dir = slot / 'outputs'
 out_dir.mkdir(parents=True)
 
+stop_event = threading.Event()
+abort_lock = threading.Lock()
+abort_state = {'message': None}
+
+def request_abort(message):
+    with abort_lock:
+        if abort_state['message'] is None:
+            abort_state['message'] = message
+        stop_event.set()
+
+def current_abort_message():
+    with abort_lock:
+        return abort_state['message']
+
+def quota_failure_record(captured, records):
+    return next(
+        (
+            item
+            for item in records
+            if is_quota_failure(
+                item, captured.get(str(item.get('prompt_id', '')), '')
+            )
+        ),
+        None,
+    )
+
 def run(prompt):
+    prompt_id = str(prompt['id'])
+    if stop_event.is_set():
+        return None
     subset = {**config, 'prompts': [prompt]}
     captured, records = harness.run_command_outputs(
         subset, command_template=shlex.quote(runner), model=model
     )
-    prompt_id = str(prompt['id'])
+    quota_record = quota_failure_record(captured, records)
+    if quota_record is not None:
+        request_abort(
+            "quota/rate-limit failure in "
+            f"{quota_record.get('prompt_id', prompt.get('id'))}; "
+            "stopping remaining prompts"
+        )
+        return None
+    if stop_event.is_set():
+        return None
     (out_dir / f'{prompt_id}.txt').write_text(captured[prompt_id], encoding='utf-8')
     harness.write_evidence(
         {'prompts': [{'prompt_id': prompt_id, 'output': captured[prompt_id], 'execution': records[0]}]},
@@ -85,10 +173,58 @@ def run(prompt):
 published = False
 try:
     outputs, executions = {}, {}
-    with ThreadPoolExecutor(max_workers=max(1, int(os.environ['PAR']))) as pool:
-        for captured, records in pool.map(run, config['prompts']):
-            outputs.update(captured)
-            executions.update({item['prompt_id']: item for item in records})
+    prompts = iter(config['prompts'])
+    exhausted = [False]
+    with ThreadPoolExecutor(max_workers=applied_par) as pool:
+        pending = {}
+
+        def submit_more():
+            while (
+                not stop_event.is_set()
+                and not exhausted[0]
+                and len(pending) < applied_par
+            ):
+                try:
+                    prompt = next(prompts)
+                except StopIteration:
+                    exhausted[0] = True
+                    break
+                with abort_lock:
+                    if stop_event.is_set():
+                        break
+                    pending[pool.submit(run, prompt)] = prompt
+
+        submit_more()
+        while pending and not stop_event.is_set():
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                prompt = pending.pop(future)
+                result = future.result()
+                if stop_event.is_set():
+                    break
+                if result is None:
+                    continue
+                captured, records = result
+                quota_record = quota_failure_record(captured, records)
+                if quota_record is not None:
+                    request_abort(
+                        "quota/rate-limit failure in "
+                        f"{quota_record.get('prompt_id', prompt.get('id'))}; "
+                        "stopping remaining prompts"
+                    )
+                    break
+                outputs.update(captured)
+                executions.update({item['prompt_id']: item for item in records})
+            if stop_event.is_set():
+                break
+            if not stop_event.is_set():
+                submit_more()
+        if stop_event.is_set():
+            for other in pending:
+                other.cancel()
+    abort_message = current_abort_message()
+    if abort_message is not None:
+        raise RuntimeError(abort_message)
     evidence = harness.score_forward_outputs(
         config, outputs, executions=executions, mode='command', model=model,
         run_at=harness.utc_now(), source_eval=os.environ['CONFIG'],
@@ -108,6 +244,7 @@ try:
         json.dumps(
             {
                 'model': model,
+                'parallelism': applied_par,
                 'prompt_ids': sorted(outputs),
                 'run_id': run_id,
                 'status': 'complete',
