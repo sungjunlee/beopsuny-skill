@@ -12,7 +12,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 
@@ -231,6 +231,55 @@ class KnowledgeManifestIngestTests(unittest.TestCase):
         ):
             exit_code = helper.main(args)
         return exit_code, json.loads(output.getvalue()), reads
+
+    def test_manifest_sources_are_mutually_exclusive(self) -> None:
+        helper = load_helper()
+        args = ["--manifest-file", "manifest.json"]
+        args += ["--manifest-url", "https://example.org/stable.json"]
+        for extra in ([], ["--strict"]):
+            with self.subTest(extra=extra), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    helper.parse_args(args + extra)
+                self.assertEqual(error.exception.code, 2)
+
+    def test_manifest_source_selection(self) -> None:
+        helper = load_helper()
+        policy = helper.load_yaml(POLICY_PATH)["knowledge_manifest"]
+        default_url = policy["channels"][policy["default_channel"]]["url"]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path, _, _ = self.write_fixture(Path(tmpdir))
+            url = "https://example.org/stable.json"
+            for flags, expected in (
+                (["--manifest-file", str(path)], str(path)),
+                (["--manifest-url", url], url),
+                ([], default_url),
+            ):
+                with (
+                    self.subTest(flags=flags),
+                    patch.object(
+                        helper.urllib.request, "urlopen",
+                        return_value=io.BytesIO(path.read_bytes()),
+                    ),
+                    patch.object(
+                        helper, "read_text_source", wraps=helper.read_text_source
+                    ) as read,
+                ):
+                    packet = helper.build_packet(helper.parse_args(flags))
+                    self.assertEqual(packet["status"], "ready")
+                    self.assertEqual(read.call_args_list[0].args[0], expected)
+
+    def test_empty_manifest_source_does_not_fall_back_to_policy(self) -> None:
+        helper = load_helper()
+        for flag in ("--manifest-file", "--manifest-url"):
+            for extra, expected in (([], 0), (["--strict"], 1)):
+                output = io.StringIO()
+                with self.subTest(flag=flag, extra=extra), redirect_stdout(output):
+                    with patch.object(helper, "read_text_source") as read:
+                        self.assertEqual(helper.main([flag, "", *extra]), expected)
+                        read.assert_not_called()
+                    packet = json.loads(output.getvalue())
+                    self.assertEqual(packet["status"], "skipped")
+                    self.assertEqual(packet["reason"], "manifest source missing")
 
     def test_invalid_manifest_json_fails_before_asset_reads(self) -> None:
         helper = load_helper()
