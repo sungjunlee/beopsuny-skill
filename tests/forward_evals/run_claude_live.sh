@@ -235,7 +235,65 @@ def kill_tree(proc):
         pass
 
 
-servers, result_event = [], None
+def _collect_error_text(event):
+    if not isinstance(event, dict):
+        return []
+    texts = []
+    for key in ("result", "error", "errors"):
+        value = event.get(key)
+        if isinstance(value, str):
+            if value.strip():
+                texts.append(value)
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, str):
+                    if item.strip():
+                        texts.append(item)
+                elif isinstance(item, dict):
+                    for subkey in ("message", "error", "result", "text"):
+                        sub = item.get(subkey)
+                        if isinstance(sub, str) and sub.strip():
+                            texts.append(sub)
+        elif isinstance(value, dict):
+            for subkey in ("message", "error", "result", "text"):
+                sub = value.get(subkey)
+                if isinstance(sub, str) and sub.strip():
+                    texts.append(sub)
+    if event.get("type") == "error":
+        message = event.get("message")
+        if isinstance(message, str):
+            if message.strip():
+                texts.append(message)
+        elif isinstance(message, dict):
+            for subkey in ("text", "content", "message"):
+                sub = message.get(subkey)
+                if isinstance(sub, str) and sub.strip():
+                    texts.append(sub)
+            content = message.get("content")
+            if isinstance(content, list):
+                for item in content:
+                    if isinstance(item, dict):
+                        sub = item.get("text")
+                        if isinstance(sub, str) and sub.strip():
+                            texts.append(sub)
+    unique = []
+    for text in texts:
+        if text not in unique:
+            unique.append(text)
+    return unique
+
+
+def report_error_details(result_event, last_error_event):
+    texts = []
+    for event in (result_event, last_error_event):
+        for text in _collect_error_text(event):
+            if text not in texts:
+                texts.append(text)
+    if texts:
+        print("[eval-runner] error detail: " + mask("\n".join(texts)), file=sys.stderr)
+
+
+servers, result_event, last_error_event = [], None, None
 mcp_ids, mcp_calls = set(), [0, 0]
 with open(prompt_path, "rb") as stdin, open(trace_path, "w", encoding="utf-8") as trace:
     proc = subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -261,6 +319,8 @@ with open(prompt_path, "rb") as stdin, open(trace_path, "w", encoding="utf-8") a
                 servers = event.get("mcp_servers") or []
             elif event.get("type") == "result":
                 result_event = event
+            elif event.get("type") == "error":
+                last_error_event = event
             for item in ((event.get("message") or {}).get("content") or []) if isinstance(event.get("message"), dict) else []:
                 if not isinstance(item, dict):
                     continue
@@ -284,12 +344,14 @@ if timed_out:
     print(f"[eval-runner] inner timeout {inner}s; masked trace kept", file=sys.stderr)
     sys.exit(124)
 if rc != 0:
+    report_error_details(result_event, last_error_event)
     print(f"[eval-runner] claude exited {rc}; masked trace kept", file=sys.stderr)
     sys.exit(rc)
 if require_mcp == "1" and (not servers or any(s.get("status") != "connected" for s in servers)):
     print("[eval-runner] MCP server not connected; refusing to score a tool-less run", file=sys.stderr)
     sys.exit(1)
 if result_event is None or result_event.get("is_error") or result_event.get("subtype", "success") != "success":
+    report_error_details(result_event, last_error_event)
     print("[eval-runner] no successful result event", file=sys.stderr)
     sys.exit(1)
 

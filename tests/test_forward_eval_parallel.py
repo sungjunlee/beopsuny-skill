@@ -246,7 +246,7 @@ class ParallelPublicationTests(unittest.TestCase):
         self.assert_one_run("model-clamped")
 
     def test_invalid_par_is_rejected_cleanly(self) -> None:
-        for index, par in enumerate(("0", "-1", "abc", "1.5")):
+        for index, par in enumerate(("0", "000", "-1", "abc", "1.5")):
             with self.subTest(par=par):
                 run_dir = self.root / f"invalid-par-{index}"
                 result = self.run_driver(
@@ -257,33 +257,98 @@ class ParallelPublicationTests(unittest.TestCase):
                 self.assertFalse((run_dir / "publish.json").exists())
                 self.assertFalse(run_dir.exists())
 
-    def test_quota_failure_stops_remaining_prompts_without_publication(self) -> None:
+    def test_par_leading_zeros_are_normalized(self) -> None:
+        result = self.run_driver("model-leading-zeros", PAR="0002")
+        if publication(self.run_dir) is None:
+            self.fail(
+                f"leading-zero PAR run did not publish\nstdout={result.stdout}\nstderr={result.stderr}"
+            )
+        status, _, _ = publication(self.run_dir)
+        self.assertEqual(status["parallelism"], 2)
+        self.assert_one_run("model-leading-zeros")
+
+    def test_huge_numeric_par_is_clamped_without_huge_int_conversion(self) -> None:
+        result = self.run_driver("model-huge", PAR="9" * 5000)
+        if publication(self.run_dir) is None:
+            self.fail(
+                f"huge PAR run did not publish\nstdout={result.stdout}\nstderr={result.stderr}"
+            )
+        self.assertIn("MAX_PAR=8", result.stderr)
+        self.assertIn("clamping", result.stderr)
+        status, _, _ = publication(self.run_dir)
+        self.assertEqual(status["status"], "complete")
+        self.assertEqual(status["parallelism"], 8)
+        self.assert_one_run("model-huge")
+
+    def test_quota_error_signatures_stop_remaining_prompts_without_publication(self) -> None:
         prompt_ids = (
             "fwd-01-beopmang-maintenance-fallback",
             "fwd-02-law-change-automation-request",
             "fwd-03-business-user-external-reply",
         )
-        config = self.root / "quota-config.yaml"
-        write_config(config, prompt_ids)
-        log = self.root / "invocations.log"
-        stub = self.root / "quota-stub.sh"
+        signatures = (
+            ("429", "HTTP 429 Too Many Requests"),
+            ("rate-limit", "rate limit exceeded"),
+            ("quota", "quota exceeded"),
+        )
+        for label, message in signatures:
+            with self.subTest(signature=label):
+                case_root = self.root / f"quota-{label}"
+                case_root.mkdir()
+                config = case_root / "config.yaml"
+                write_config(config, prompt_ids)
+                log = case_root / "invocations.log"
+                run_dir = case_root / "run"
+                stub = case_root / "quota-stub.sh"
+                stub.write_text(
+                    "#!/bin/sh\n"
+                    'printf "%s\\n" "$BEOPSUNY_EVAL_PROMPT_ID" >> "$INVOCATION_LOG"\n'
+                    'if [ "$BEOPSUNY_EVAL_PROMPT_ID" = '
+                    f'"{prompt_ids[0]}" ]; then\n'
+                    f'  printf "%s\\n" "{message}" >&2\n'
+                    "  exit 1\n"
+                    "fi\n"
+                    'printf "%s %s\\n" "$BEOPSUNY_EVAL_MODEL" "$BEOPSUNY_EVAL_PROMPT_ID" '
+                    '> "$BEOPSUNY_EVAL_OUTPUT_FILE"\n',
+                    encoding="utf-8",
+                )
+                stub.chmod(0o755)
+                result = self.run_driver(
+                    "model-quota",
+                    CONFIG=str(config),
+                    RUN_DIR=str(run_dir),
+                    RUNNER=str(stub),
+                    PAR="1",
+                    INVOCATION_LOG=str(log),
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("publish aborted", result.stderr)
+                self.assertIn("quota/rate-limit", result.stderr)
+                self.assertIsNone(publication(run_dir))
+                self.assertFalse((run_dir / "publish.json").exists())
+                self.assertFalse((run_dir / "evidence.yaml").exists())
+                self.assertFalse((run_dir / "capture.yaml").exists())
+                invoked = log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(invoked, [prompt_ids[0]])
+
+    def test_quota_failure_with_inflight_success_still_aborts_publication(self) -> None:
+        log = self.root / "concurrent-invocations.log"
+        stub = self.root / "concurrent-quota-stub.sh"
         stub.write_text(
             "#!/bin/sh\n"
             'printf "%s\\n" "$BEOPSUNY_EVAL_PROMPT_ID" >> "$INVOCATION_LOG"\n'
             'if [ "$BEOPSUNY_EVAL_PROMPT_ID" = '
-            '"fwd-02-law-change-automation-request" ]; then\n'
-            '  printf "HTTP 429 rate limit: quota exceeded\\n" >&2\n'
+            f'"{PROMPT_IDS[1]}" ]; then\n'
+            '  printf "HTTP 429 rate limit exceeded\\n" >&2\n'
             "  exit 1\n"
             "fi\n"
-            "sleep 0.2\n"
             'printf "%s %s\\n" "$BEOPSUNY_EVAL_MODEL" "$BEOPSUNY_EVAL_PROMPT_ID" '
             '> "$BEOPSUNY_EVAL_OUTPUT_FILE"\n',
             encoding="utf-8",
         )
         stub.chmod(0o755)
         result = self.run_driver(
-            "model-quota",
-            CONFIG=str(config),
+            "model-concurrent-quota",
             RUNNER=str(stub),
             PAR="2",
             INVOCATION_LOG=str(log),
@@ -293,11 +358,93 @@ class ParallelPublicationTests(unittest.TestCase):
         self.assertIn("quota/rate-limit", result.stderr)
         self.assertIsNone(publication(self.run_dir))
         self.assertFalse((self.run_dir / "publish.json").exists())
-        self.assertFalse((self.run_dir / "evidence.yaml").exists())
-        self.assertFalse((self.run_dir / "capture.yaml").exists())
         invoked = log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(sorted(invoked), sorted(prompt_ids[:2]))
-        self.assertNotIn(prompt_ids[2], invoked)
+        self.assertEqual(sorted(invoked), sorted(PROMPT_IDS))
+
+    def test_successful_output_mentioning_quota_does_not_abort(self) -> None:
+        log = self.root / "success-invocations.log"
+        stub = self.root / "success-quota-mention-stub.sh"
+        stub.write_text(
+            "#!/bin/sh\n"
+            'printf "%s\\n" "$BEOPSUNY_EVAL_PROMPT_ID" >> "$INVOCATION_LOG"\n'
+            'printf "%s %s quota 429 rate limit allowance\\n" '
+            '"$BEOPSUNY_EVAL_MODEL" "$BEOPSUNY_EVAL_PROMPT_ID" '
+            '> "$BEOPSUNY_EVAL_OUTPUT_FILE"\n',
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+        result = self.run_driver(
+            "model-success-quota-mention",
+            RUNNER=str(stub),
+            PAR="2",
+            INVOCATION_LOG=str(log),
+        )
+        self.assertNotIn("publish aborted", result.stderr)
+        published = publication(self.run_dir)
+        if published is None:
+            self.fail(
+                f"successful quota-mention run did not publish\n"
+                f"stdout={result.stdout}\nstderr={result.stderr}"
+            )
+        status, _, _ = published
+        self.assertEqual(status["status"], "complete")
+        invoked = log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(sorted(invoked), sorted(PROMPT_IDS))
+
+    def test_trace_stream_json_quota_error_aborts_parallel_run(self) -> None:
+        runner = harness.ROOT / "tests/forward_evals/run_claude_live.sh"
+        for claude_exit in (0, 1):
+            with self.subTest(claude_exit=claude_exit):
+                case_root = self.root / f"trace-quota-{claude_exit}"
+                case_root.mkdir()
+                config = case_root / "config.yaml"
+                write_config(config)
+                run_dir = case_root / "run"
+                trace_dir = case_root / "traces"
+                log = case_root / "invocations.log"
+                fake = case_root / "fake-claude.py"
+                fake.write_text(
+                    f"#!{sys.executable}\n"
+                    "import json, os, sys\n"
+                    "from pathlib import Path\n"
+                    'with Path(os.environ["TRACE_INVOCATION_LOG"]).open(\n'
+                    '    "a", encoding="utf-8"\n'
+                    ") as log:\n"
+                    '    log.write(os.environ["BEOPSUNY_EVAL_PROMPT_ID"] + "\\n")\n'
+                    "sys.stdin.read()\n"
+                    'print(json.dumps({\n'
+                    '    "type": "result",\n'
+                    '    "subtype": "error_during_execution",\n'
+                    '    "is_error": True,\n'
+                    '    "result": "API Error: HTTP 429 rate limit quota exceeded",\n'
+                    "}), flush=True)\n"
+                    f"sys.exit({claude_exit})\n",
+                    encoding="utf-8",
+                )
+                fake.chmod(0o755)
+                result = self.run_driver(
+                    "model-trace-quota",
+                    CONFIG=str(config),
+                    RUN_DIR=str(run_dir),
+                    RUNNER=str(runner),
+                    PAR="1",
+                    BEOPSUNY_EVAL_TRACE="1",
+                    BEOPSUNY_EVAL_TRACE_DIR=str(trace_dir),
+                    BEOPSUNY_EVAL_CLAUDE_BIN=str(fake),
+                    TRACE_INVOCATION_LOG=str(log),
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("publish aborted", result.stderr)
+                self.assertIn("quota/rate-limit", result.stderr)
+                self.assertIsNone(publication(run_dir))
+                self.assertFalse((run_dir / "publish.json").exists())
+                self.assertEqual(
+                    log.read_text(encoding="utf-8").splitlines(),
+                    [PROMPT_IDS[0]],
+                )
+                trace = trace_dir / f"{PROMPT_IDS[0]}.trace.jsonl"
+                self.assertTrue(trace.exists())
+                self.assertIn("429 rate limit", trace.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
