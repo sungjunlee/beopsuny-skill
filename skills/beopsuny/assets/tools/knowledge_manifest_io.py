@@ -3,17 +3,23 @@
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import io
 import json
+import logging
 import math
 import os
+import random
 import re
 import stat
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +46,7 @@ RAW_MAIN_MARKER = "/sungjunlee/beopsuny-knowledge/main/"
 AUTHENTICATED_ORIGIN = ("https", "raw.githubusercontent.com", 443)
 DEFAULT_MAX_SOURCE_BYTES = 10 * 1024 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
+_MAX_RETRY_WAIT = 5.0
 
 
 def _effective_max_bytes(max_bytes: int | None) -> int:
@@ -255,6 +262,53 @@ def _open_bounded_url(request: urllib.request.Request, max_bytes: int, source: s
     return opener.open(request, timeout=10)
 
 
+def _retry_after_seconds(headers: Any) -> float:
+    values = _header_values(headers, "Retry-After")
+    if len(values) != 1:
+        return 0.0
+    value = values[0].strip()
+    if value.isascii() and value.isdigit():
+        return float(value)
+    try:
+        date = parsedate_to_datetime(value)
+        if date.tzinfo is None:
+            date = date.replace(tzinfo=timezone.utc)
+        return max(0.0, date.timestamp() - time.time())
+    except (ValueError, TypeError, OverflowError, OSError):
+        return 0.0
+
+
+def _open_with_retry(request: urllib.request.Request, limit: int, source: str) -> bytes:
+    for attempt in range(3):
+        retry_after = 0.0
+        try:
+            # urllib tracks redirect history on the request. Start each GET fresh.
+            with _open_bounded_url(copy.copy(request), limit, source) as response:
+                status = getattr(response, "status", 200)
+                if status != 200:
+                    raise IngestError(f"HTTP {status} for {source}")
+                return _read_bounded_response(response, limit, source)
+        except (urllib.error.URLError, TimeoutError) as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
+                if exc.code != 429 and not 500 <= exc.code < 600:
+                    raise
+                retry_after = _retry_after_seconds(exc.headers)
+                reason = f"HTTP {exc.code}"
+            else:
+                if isinstance(exc, urllib.error.URLError) and not isinstance(exc.reason, TimeoutError):
+                    raise
+                reason = "timeout"
+            if attempt == 2 or request.get_method() != "GET":
+                raise
+        backoff = 0.25 * 2**attempt + random.uniform(0, 0.1)
+        wait = min(_MAX_RETRY_WAIT, max(backoff, retry_after))
+        logging.getLogger(__name__).warning(
+            "GET failed (%s), retry %d/2 in %.2fs", reason, attempt + 1, wait
+        )
+        time.sleep(wait)
+
+
 def _allows_credentials(source: str) -> bool:
     try:
         url = urllib.parse.urlsplit(source)
@@ -388,11 +442,7 @@ def read_text_source(
                 # inherit or restore the initial request's credentials.
                 request.add_unredirected_header("Authorization", f"Bearer {token}")
         try:
-            with _open_bounded_url(request, limit, source) as response:  # noqa: S310 - configured manifest URL.
-                status = getattr(response, "status", 200)
-                if status != 200:
-                    raise IngestError(f"HTTP {status} for {source}")
-                return _read_bounded_response(response, limit, source).decode("utf-8")
+            return _open_with_retry(request, limit, source).decode("utf-8")
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
             raise IngestError(f"failed to fetch {source}: {exc}") from exc
     return _local_text_source(Path(source), limit, source)

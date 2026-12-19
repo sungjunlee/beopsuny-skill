@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 import unittest
+import urllib.error
 import urllib.parse
 import urllib.request
 import urllib.response
@@ -700,6 +701,64 @@ class KnowledgeManifestIOTests(unittest.TestCase):
             )
             with self.assertRaises(self.helper.IngestError):
                 self.helper.read_text_source(source, knowledge_root=root)
+
+    def test_rate_limit_retries_once_and_honors_retry_after(self):
+        for value, expected in (
+            ("2", 2),
+            ("Thu, 01 Jan 1970 00:00:04 GMT", 3),
+            ("9999", 5),
+            ("invalid", 0.25),
+        ):
+            with self.subTest(value=value):
+                error = urllib.error.HTTPError(
+                    TRUSTED_URL, 429, "Busy", {"Retry-After": value}, io.BytesIO()
+                )
+                with (
+                    patch.object(urllib.request, "urlopen", side_effect=[error, io.BytesIO(b"ok")]) as opener,
+                    patch("time.time", return_value=1),
+                    patch("random.uniform", return_value=0),
+                    patch("time.sleep") as sleep,
+                    self.assertLogs("knowledge_manifest_io", level="WARNING") as logs,
+                ):
+                    self.assertEqual(self.helper.read_text_source(TRUSTED_URL), "ok")
+                self.assertEqual(opener.call_count, 2)
+                sleep.assert_called_once_with(expected)
+                self.assertEqual(len(logs.records), 1)
+                self.assertIn("retry 1/2", logs.output[0])
+
+    def test_timeout_retries_with_exponential_backoff(self):
+        with (
+            patch.object(urllib.request, "urlopen", side_effect=[
+                TimeoutError(), urllib.error.URLError(TimeoutError()), io.BytesIO(b"ok")
+            ]),
+            patch("random.uniform", return_value=0.05),
+            patch("time.sleep") as sleep,
+            self.assertLogs("knowledge_manifest_io", level="WARNING"),
+        ):
+            self.assertEqual(self.helper.read_text_source(TRUSTED_URL), "ok")
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [0.3, 0.55])
+
+    def test_service_unavailable_exhausts_retries_and_skips(self):
+        for strict, expected_exit in ((False, 0), (True, 1)):
+            with self.subTest(strict=strict):
+                transport = MemoryHTTPHandler({TRUSTED_URL: (503, None, b"")})
+                output = io.StringIO()
+                args = ["--manifest-url", TRUSTED_URL] + (["--strict"] if strict else [])
+                with (
+                    self.patched_transport(transport),
+                    patch("time.sleep") as sleep,
+                    self.assertLogs("knowledge_manifest_io", level="WARNING") as logs,
+                    redirect_stdout(output),
+                ):
+                    result = self.helper.main(args)
+                self.assertEqual(len(transport.requests), 3)
+                self.assertEqual(sleep.call_count, 2)
+                self.assertEqual(len(logs.records), 2)
+                self.assertEqual(result, expected_exit)
+                packet = json.loads(output.getvalue())
+                self.assertEqual(packet["status"], "skipped")
+                self.assertTrue(packet["continue_live_legal_research"])
+                self.assertIsNone(packet["injection_packet"])
 
     def test_redirect_auth_failure_keeps_skip_and_strict_exit_behavior(self):
         os.environ["BEOPSUNY_KNOWLEDGE_TOKEN"] = FAKE_TOKEN
