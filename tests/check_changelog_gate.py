@@ -49,13 +49,18 @@ def _validate_base_sha(base_sha: str) -> None:
 
 def _git(*args: str) -> str:
     # text=True의 개행 변환이 파일명 안의 CR, CRLF를 바꾸지 않도록 직접 디코딩한다.
-    proc = subprocess.run(
-        ["git", "-C", str(ROOT), *args],
-        capture_output=True,
-        env=_git_env(),
-        timeout=30,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(ROOT), *args],
+            capture_output=True,
+            env=_git_env(),
+            timeout=30,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise SystemExit(f"git {' '.join(args)} 시간 초과 ({exc.timeout}초)") from None
+    except FileNotFoundError:
+        raise SystemExit("git 실행 파일을 찾을 수 없습니다. PATH를 확인하세요.") from None
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).decode("utf-8", errors="replace").strip()
         raise SystemExit(f"git {' '.join(args)} 실패: {detail}")

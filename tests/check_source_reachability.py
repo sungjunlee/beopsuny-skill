@@ -160,10 +160,11 @@ def check_mirror(family: str) -> dict[str, Any]:
             "detail": f"ls-remote 실패 (원격 도달 불가): {remote or 'empty'}",
         }
 
-    match = re.fullmatch(r"([0-9a-f]{40})\tHEAD", remote)
-    if not match:
+    # ls-remote의 HEAD 패턴은 refs/remotes/origin/HEAD 등도 반환한다.
+    heads = re.findall(r"^([0-9a-f]{40})\tHEAD$", remote, re.MULTILINE)
+    if len(heads) != 1:
         return {"status": "FAIL", "axis": axis, "detail": "ls-remote HEAD 응답 형식 오류"}
-    remote_head = match.group(1)
+    remote_head = heads[0]
     if remote_head == head:
         return {
             "status": "OK",

@@ -122,8 +122,22 @@ class ChangelogGateTest(unittest.TestCase):
                         read(sha)
             run.assert_not_called()
 
+    def test_git_execution_errors_exit_cleanly(self) -> None:
+        for error, message in (
+            (subprocess.TimeoutExpired("git diff", 30), "git diff 시간 초과 .*30초"),
+            (FileNotFoundError(), "git 실행 파일"),
+        ):
+            with self.subTest(error=error), mock.patch("subprocess.run", side_effect=error):
+                with self.assertRaisesRegex(SystemExit, message):
+                    gate._git("diff")
+
     def test_git_environment_is_isolated(self) -> None:
-        decoys = {"GIT_DIR": "other", "GIT_WORK_TREE": "other", "Git_Index_File": "other"}
+        decoys = dict.fromkeys((
+            "GIT_DIR", "GIT_WORK_TREE", "Git_Index_File",
+            "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+            "GIT_NO_REPLACE_OBJECTS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+            "GIT_NAMESPACE",
+        ), "other")
         with mock.patch.dict(os.environ, decoys):
             env = gate._git_env()
             self.assertTrue(decoys.keys().isdisjoint(env))
