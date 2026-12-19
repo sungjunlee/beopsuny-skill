@@ -308,8 +308,11 @@ def load_yaml(path: Path) -> Any:
         raise IngestError(
             "PyYAML is required to read knowledge manifest policy"
         ) from exc
-    with path.open(encoding="utf-8-sig") as handle:
-        return yaml.safe_load(handle)
+    try:
+        with path.open(encoding="utf-8-sig") as handle:
+            return yaml.safe_load(handle)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise IngestError(str(exc)) from exc
 
 
 def _local_knowledge_source(source: str, knowledge_root: Path) -> Path | None:

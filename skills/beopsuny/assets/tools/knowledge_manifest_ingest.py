@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Fetch and validate beopsuny-knowledge manifest assets.
 
-This helper is intentionally fail-open for legal research: network, auth,
-schema, checksum, or usage-mode failures return a skipped packet, and partial
-asset delivery returns a partial packet, unless ``--strict`` is set (which
-returns a nonzero exit code for either). The caller must continue live legal
-research either way.
+Expected input, network, auth, schema, checksum, and usage-mode failures
+return a skipped packet. Partial asset delivery returns a partial packet.
+Both exit 0 by default and 1 with ``--strict``. Unexpected errors always
+exit 1 with a skipped packet and a diagnostic on stderr. The caller must
+continue live legal research in all cases.
 """
 
 from __future__ import annotations
 
 import argparse
+import http.client
 import importlib.util
 import json
 import sys
@@ -60,15 +61,38 @@ def delivery_profile(max_asset_chars: int | None) -> str:
     return "nondefault_override"
 
 
+def _read_source(source: str, knowledge_root: Path | None = None) -> str:
+    try:
+        return read_text_source(source, knowledge_root=knowledge_root)
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise IngestError(str(exc)) from exc
+
+
+def _mapping(value: Any, name: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise IngestError(f"{name} must be an object")
+    return value
+
+
+def _read_json_object(source: str, knowledge_root: Path | None = None) -> dict[str, Any]:
+    text = _read_source(source, knowledge_root)
+    try:
+        return _mapping(loads_strict_json(text), source)
+    except ValueError as exc:
+        raise IngestError(str(exc)) from exc
+
+
 def build_packet(args: argparse.Namespace) -> dict[str, Any]:
     policy_path = Path(args.policy)
     if policy_path.suffix.lower() == ".json":
-        policy = loads_strict_json(read_text_source(str(policy_path)))
+        policy = _read_json_object(str(policy_path))
     else:
-        policy = load_yaml(policy_path)
-    manifest_policy = policy.get("knowledge_manifest") or {}
+        policy = _mapping(load_yaml(policy_path), "policy")
+    manifest_policy = _mapping(policy.get("knowledge_manifest", {}), "knowledge_manifest")
     channel = args.channel or manifest_policy.get("default_channel", "stable")
-    channels = manifest_policy.get("channels") or {}
+    if not isinstance(channel, str):
+        raise IngestError("manifest channel must be a string")
+    channels = _mapping(manifest_policy.get("channels", {}), "channels")
     channel_policy = channels.get(channel)
     if not isinstance(channel_policy, dict):
         raise IngestError(f"unknown manifest channel {channel!r}")
@@ -83,11 +107,7 @@ def build_packet(args: argparse.Namespace) -> dict[str, Any]:
     knowledge_root = (
         Path(args.knowledge_root).resolve() if args.knowledge_root else None
     )
-    try:
-        manifest_text = read_text_source(str(manifest_source), knowledge_root=knowledge_root)
-    except FileNotFoundError as exc:
-        raise IngestError(str(exc)) from exc
-    manifest = loads_strict_json(manifest_text)
+    manifest = _read_json_object(str(manifest_source), knowledge_root)
     manifest_channel = manifest.get("channel")
     if not isinstance(manifest_channel, str) or manifest_channel not in channels:
         raise IngestError(f"unknown manifest channel {manifest_channel!r}")
@@ -95,18 +115,21 @@ def build_packet(args: argparse.Namespace) -> dict[str, Any]:
         raise IngestError(
             f"manifest channel mismatch expected={channel!r} actual={manifest_channel!r}"
         )
-    advertised = set(
-        str(item)
-        for item in (manifest.get("compatibility") or {}).get(
-            "supported_schema_versions", []
-        )
-    )
+    compatibility = _mapping(manifest.get("compatibility", {}), "compatibility")
+    versions = compatibility.get("supported_schema_versions", [])
+    if not isinstance(versions, list):
+        raise IngestError("supported_schema_versions must be a list")
+    advertised = {str(item) for item in versions}
     supported = set(CONSUMER_SUPPORTED_SCHEMA_VERSIONS)
     if advertised:
         supported.intersection_update(advertised)
+    for field in ("publication", "authority_map"):
+        _mapping(manifest.get(field, {}), field)
     validate_publication(manifest, supported)
 
-    expected_assets = manifest_policy.get("required_asset_keys") or {}
+    expected_assets = _mapping(
+        manifest_policy.get("required_asset_keys", {}), "required_asset_keys"
+    )
     entries = manifest_asset_entries(manifest)
     max_chars = int(args.max_asset_chars)
     if max_chars < 0:
@@ -118,8 +141,11 @@ def build_packet(args: argparse.Namespace) -> dict[str, Any]:
         entry = entries.get(key)
         if not isinstance(entry, dict) or not entry:
             raise IngestError(f"manifest missing required asset {key!r}")
-        expected_usage = str((expected or {}).get("usage", ""))
-        content = read_text_source(str(entry["url"]), knowledge_root=knowledge_root)
+        url = entry.get("url")
+        if not isinstance(url, str) or not url.strip():
+            raise IngestError(f"{key}: manifest asset missing url")
+        expected_usage = str(_mapping(expected, key).get("usage", ""))
+        content = _read_source(url, knowledge_root)
         asset = validate_asset(key, entry, content, expected_usage, supported)
         assets.append(asset)
         if len(content) <= max_chars:
