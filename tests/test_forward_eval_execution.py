@@ -204,6 +204,65 @@ class ForwardExecutionTests(unittest.TestCase):
             harness.score_forward_outputs({"name": "empty", "prompts": []}, {},
                                           mode="score", model="stub", run_at="test")
 
+    def test_invalid_eval_timeout_fails_fast_before_launching_command(self):
+        for value in (
+            "-1",
+            "0",
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "abc",
+            "86401",
+            "",
+            "   ",
+        ):
+            with self.subTest(value=value):
+                with patch.dict(
+                    os.environ, {"BEOPSUNY_EVAL_TIMEOUT": value}, clear=False
+                ), patch.object(harness.subprocess, "Popen") as launch, patch.object(
+                    harness, "_run_command"
+                ) as run_command, patch.object(
+                    harness.tempfile, "TemporaryDirectory"
+                ) as workspace:
+                    with self.assertRaisesRegex(ValueError, "BEOPSUNY_EVAL_TIMEOUT"):
+                        harness.run_command_outputs(
+                            self.synthetic_config(),
+                            command_template="false",
+                            model="stub",
+                        )
+                launch.assert_not_called()
+                run_command.assert_not_called()
+                workspace.assert_not_called()
+
+    def test_valid_eval_timeout_values_continue_to_execute(self):
+        for value in ("0.5", "30"):
+            with self.subTest(value=value):
+                snippet = 'print("timeout-ok")'
+                command = (
+                    f"{shlex.quote(sys.executable)} -c "
+                    f"{shlex.quote(snippet)}"
+                )
+                with patch.dict(
+                    os.environ, {"BEOPSUNY_EVAL_TIMEOUT": value}, clear=False
+                ):
+                    outputs, records = harness.run_command_outputs(
+                        self.synthetic_config(),
+                        command_template=command,
+                        model="stub",
+                    )
+                self.assertEqual(outputs["synthetic-timeout"], "timeout-ok\n")
+                self.assertEqual(records[0]["execution_status"], "completed")
+                self.assertEqual(records[0]["returncode"], 0)
+
+    def test_unset_eval_timeout_keeps_default_and_bounds_are_enforced(self):
+        self.assertEqual(harness._parse_eval_timeout(None), 300.0)
+        self.assertEqual(harness._parse_eval_timeout("0.5"), 0.5)
+        self.assertEqual(
+            harness._parse_eval_timeout("86400"), harness.MAX_EVAL_TIMEOUT_SECONDS
+        )
+        with self.assertRaisesRegex(ValueError, "BEOPSUNY_EVAL_TIMEOUT"):
+            harness._parse_eval_timeout("86400.1")
+
     def test_setup_failure_never_executes_command_and_cleans_workspace(self):
         self.config = copy.deepcopy(self.config)
         self.config["prompts"][0]["setup"] = {"unsupported": "surface"}
