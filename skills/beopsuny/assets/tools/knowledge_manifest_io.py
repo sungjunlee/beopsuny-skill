@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
+import stat
 import sys
 import urllib.error
 import urllib.parse
@@ -46,29 +47,78 @@ def _effective_max_bytes(max_bytes: int | None) -> int:
     return max_bytes
 
 
-def _read_bounded_response(
-    response: Any, max_bytes: int, source: str
-) -> bytes:
+def _response_headers(response: Any) -> Any:
     headers = getattr(response, "headers", None)
-    if headers is None:
-        info = getattr(response, "info", None)
-        headers = info() if callable(info) else None
     if headers is not None:
-        raw_length = headers.get("Content-Length")
-        if raw_length is not None:
-            try:
-                declared_length = int(raw_length.strip())
-            except (TypeError, ValueError, AttributeError):
-                declared_length = None
-            if declared_length is not None and declared_length > max_bytes:
+        return headers
+    info = getattr(response, "info", None)
+    return info() if callable(info) else None
+
+
+def _header_values(headers: Any, name: str) -> list[str]:
+    if headers is None:
+        return []
+    get_all = getattr(headers, "get_all", None)
+    if callable(get_all):
+        values = get_all(name)
+    else:
+        getter = getattr(headers, "get", None)
+        values = getter(name) if callable(getter) else None
+    if values is None:
+        return []
+    if isinstance(values, (str, bytes)):
+        values = [values]
+    elif not isinstance(values, (list, tuple)):
+        values = [values]
+    result: list[str] = []
+    for value in values:
+        if value is None:
+            continue
+        if isinstance(value, bytes):
+            result.append(value.decode("latin-1"))
+        else:
+            result.append(str(value))
+    return result
+
+
+def _parse_content_length(headers: Any, source: str) -> int | None:
+    values = _header_values(headers, "Content-Length")
+    if not values:
+        return None
+    lengths: set[int] = set()
+    for value in values:
+        for token in value.split(","):
+            token = token.strip()
+            if not token or not token.isascii() or not token.isdigit():
                 raise ValueError(
-                    f"source exceeds maximum size of {max_bytes} bytes: {source}"
+                    f"invalid Content-Length header for {source}: {value!r}"
                 )
+            try:
+                lengths.add(int(token))
+            except ValueError as exc:
+                raise ValueError(
+                    f"invalid Content-Length header for {source}: {value!r}"
+                ) from exc
+    if len(lengths) != 1:
+        raise ValueError(
+            f"conflicting Content-Length headers for {source}: {sorted(lengths)}"
+        )
+    return next(iter(lengths))
+
+
+def _is_chunked(headers: Any) -> bool:
+    for value in _header_values(headers, "Transfer-Encoding"):
+        for token in value.split(","):
+            if token.strip().lower() == "chunked":
+                return True
+    return False
+
+
+def _read_bounded_stream(stream: Any, max_bytes: int, source: str) -> bytes:
     chunks: list[bytes] = []
     remaining = max_bytes + 1
-    read_limit = max(1, min(_READ_CHUNK_BYTES, remaining))
     while remaining > 0:
-        chunk = response.read(min(read_limit, remaining))
+        chunk = stream.read(min(_READ_CHUNK_BYTES, remaining))
         if not chunk:
             break
         chunks.append(chunk)
@@ -81,26 +131,132 @@ def _read_bounded_response(
     return data
 
 
-def _read_bounded_local(path: Path, max_bytes: int, source: str) -> bytes:
-    try:
-        size = path.stat().st_size
-    except OSError:
-        size = None
-    if size is not None and size > max_bytes:
+def _read_bounded_response(
+    response: Any, max_bytes: int, source: str
+) -> bytes:
+    headers = _response_headers(response)
+    declared_length = _parse_content_length(headers, source)
+    if declared_length is not None and declared_length > max_bytes:
         raise ValueError(
             f"source exceeds maximum size of {max_bytes} bytes: {source}"
         )
-    with path.open("rb") as handle:
-        data = handle.read(max_bytes + 1)
-    if len(data) > max_bytes:
+    data = _read_bounded_stream(response, max_bytes, source)
+    if (
+        declared_length is not None
+        and not _is_chunked(headers)
+        and len(data) < declared_length
+    ):
         raise ValueError(
-            f"source exceeds maximum size of {max_bytes} bytes: {source}"
+            f"incomplete response body for {source}: "
+            f"expected {declared_length} bytes, got {len(data)}"
         )
     return data
 
 
+def _read_bounded_local(path: Path, max_bytes: int, source: str) -> bytes:
+    try:
+        info = path.stat()
+    except OSError:
+        info = None
+    if info is not None:
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"source is not a regular file: {source}")
+        if info.st_size > max_bytes:
+            raise ValueError(
+                f"source exceeds maximum size of {max_bytes} bytes: {source}"
+            )
+    flags = os.O_RDONLY
+    flags |= getattr(os, "O_NONBLOCK", 0)
+    flags |= getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(path, flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"source is not a regular file: {source}")
+        if info.st_size > max_bytes:
+            raise ValueError(
+                f"source exceeds maximum size of {max_bytes} bytes: {source}"
+            )
+        with os.fdopen(fd, "rb", buffering=0) as handle:
+            fd = -1
+            data = _read_bounded_stream(handle, max_bytes, source)
+    finally:
+        if fd != -1:
+            os.close(fd)
+    return data
+
+
 def _local_text_source(path: Path, max_bytes: int, source: str) -> str:
-    return _read_bounded_local(path, max_bytes, source).decode("utf-8")
+    text = _read_bounded_local(path, max_bytes, source).decode("utf-8")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+class _BoundedRedirectStream:
+    """Limit bytes drained from an intermediate redirect response body."""
+
+    def __init__(self, stream: Any, max_bytes: int, source: str):
+        self._stream = stream
+        self._max_bytes = max_bytes
+        self._source = source
+        self._total_read = 0
+
+    def read(self, size: int = -1) -> bytes:
+        remaining = self._max_bytes + 1 - self._total_read
+        if remaining <= 0:
+            raise self._too_large()
+        if size is None or size < 0:
+            limit = remaining
+        else:
+            limit = min(size, remaining)
+        chunk = self._stream.read(limit)
+        self._total_read += len(chunk)
+        if self._total_read > self._max_bytes:
+            raise self._too_large()
+        return chunk
+
+    def _too_large(self) -> ValueError:
+        return ValueError(
+            f"source exceeds maximum size of {self._max_bytes} bytes: "
+            f"{self._source}"
+        )
+
+    def close(self) -> None:
+        self._stream.close()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+
+class _BoundedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Bound redirect response bodies and apply the cap to every hop."""
+
+    def __init__(self, max_bytes: int, source: str):
+        super().__init__()
+        self.max_bytes = max_bytes
+        self.source = source
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        bounded = _BoundedRedirectStream(fp, self.max_bytes, self.source)
+        try:
+            return super().http_error_302(req, bounded, code, msg, headers)
+        except Exception:
+            bounded.close()
+            raise
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+_ORIGINAL_URLOPEN = urllib.request.urlopen
+
+
+def _open_bounded_url(request: urllib.request.Request, max_bytes: int, source: str):
+    # Callers may inject a replacement urlopen to supply their own transport.
+    if urllib.request.urlopen is not _ORIGINAL_URLOPEN:
+        return urllib.request.urlopen(request, timeout=10)
+    opener = urllib.request.build_opener(
+        _BoundedRedirectHandler(max_bytes, source)
+    )
+    return opener.open(request, timeout=10)
 
 
 def _allows_credentials(source: str) -> bool:
@@ -201,7 +357,7 @@ def read_text_source(
                 # inherit or restore the initial request's credentials.
                 request.add_unredirected_header("Authorization", f"Bearer {token}")
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310 - configured manifest URL.
+            with _open_bounded_url(request, limit, source) as response:  # noqa: S310 - configured manifest URL.
                 status = getattr(response, "status", 200)
                 if status != 200:
                     raise IngestError(f"HTTP {status} for {source}")
